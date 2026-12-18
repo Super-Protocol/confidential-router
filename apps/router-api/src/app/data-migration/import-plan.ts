@@ -1,9 +1,13 @@
+import { GENERATION_LEDGER_KEY_PREFIX } from '../billing/ledger.keys.js';
 import {
   canonicalJson,
+  carriedUsageKey,
   carryUsageForward,
   type ExportBundle,
   type ExportData,
+  isCarriedUsage,
   isPerGenerationUsage,
+  monthOf,
   sourceLabelOf,
 } from './export-bundle.js';
 
@@ -180,6 +184,8 @@ export interface ExternalModelRefresh {
   capabilities: ExportedModel['capabilities'];
   promptPer1mMicros: string;
   completionPer1mMicros: string;
+  /** Micro-USD per second of audio (SUP-1128); `"0"` on a model with no audio route. */
+  audioPerSecondMicros: string;
 }
 
 type ExportedModel = ExportData['externalEndpoints'][number]['models'][number];
@@ -237,8 +243,25 @@ export interface LocalState {
   users: readonly { id: string; email: string }[];
   workspaces: readonly LocalWorkspace[];
   members: readonly { workspaceId: string; userId: string; role: string }[];
-  /** Ledger row id by idempotency key — the two things a ledger row can collide on. */
-  ledger: readonly { id: string; idempotencyKey: string }[];
+  /**
+   * The ledger as the plan compares it: the two things a row can collide on, plus
+   * what a **carried** usage entry has to be matched against.
+   *
+   * `workspaceId` and `createdAt` are there for that one case (SUP-796). The
+   * export replaces a workspace's per-request `usage` debits with one carried
+   * entry per calendar month (`carryUsageForward`), so a bundle re-imported into
+   * the deployment that wrote it carries a row whose id is not here — while the
+   * money it states is, as the per-request debits it collapsed. Matching the two
+   * needs the bucket, and the bucket is a workspace and a month.
+   */
+  ledger: readonly {
+    id: string;
+    idempotencyKey: string;
+    workspaceId: string;
+    /** `usage` is the only kind that can be carried; the rest are compared by id and key alone. */
+    kind: string;
+    createdAt: string;
+  }[];
   inviteCodes: readonly LocalInviteCode[];
   redemptions: readonly { id: string; userId: string }[];
   /**
@@ -759,10 +782,27 @@ export function planImport(bundle: ExportBundle, local: LocalState, options: Pla
   const ledger = new Section('creditLedger', data.creditLedger.length);
   const localLedgerIds = new Set(local.ledger.map((row) => row.id));
   const localLedgerKeys = new Map(local.ledger.map((row) => [row.idempotencyKey, row.id]));
+  /**
+   * The buckets this deployment already holds as per-request `usage` debits, as
+   * the keys a carried entry for them would have (SUP-796).
+   *
+   * The inverse of `carryUsageForward`, and composed the same way so the two
+   * cannot drift. A carried entry matching one of these is not a row to create:
+   * it is the same money, stated once per month instead of once per request, and
+   * writing it would debit every one of those requests a second time — which an
+   * operator handing a deployment its own export back got, silently, down to the
+   * balance (`cross-app.spec.ts`, "re-imports it as a no-op").
+   */
+  const localCarriedBuckets = new Set(
+    local.ledger
+      .filter((row) => row.kind === 'usage' && row.idempotencyKey.startsWith(GENERATION_LEDGER_KEY_PREFIX))
+      .map((row) => carriedUsageKey(row.workspaceId, monthOf(row.createdAt))),
+  );
   /** A ledger row that was not written because this deployment already made the same grant. */
   const ledgerIds = new Map<string, string>();
   const ledgerWrites: ExportData['creditLedger'] = [];
   let grantsAlreadyMade = 0;
+  let carriedUsageAlreadyHere = 0;
   for (const entry of data.creditLedger) {
     const workspaceId = workspaceIdOf(entry.workspaceId);
     // Grant keys are spelled with the account id (`signup:<userId>`), so a
@@ -775,6 +815,14 @@ export function planImport(bundle: ExportBundle, local: LocalState, options: Pla
     if (localLedgerIds.has(entry.id)) {
       ledger.accountFor(entry.id);
       ledger.alreadyPresent += 1;
+      continue;
+    }
+    // Before the id and the key, because a carried entry collides on neither:
+    // its id names a bucket, and this deployment holds that bucket as the
+    // per-request debits the bucket was made from.
+    if (isCarriedUsage(entry) && localCarriedBuckets.has(carriedUsageKey(workspaceId, monthOf(entry.createdAt)))) {
+      ledger.alreadyPresent += 1;
+      carriedUsageAlreadyHere += 1;
       continue;
     }
     const sameKey = ledger.accountFor(localLedgerKeys.get(idempotencyKey));
@@ -797,6 +845,13 @@ export function planImport(bundle: ExportBundle, local: LocalState, options: Pla
     ledgerWrites.push({ ...entry, workspaceId, idempotencyKey, grantedByUserId: userIdOrNull(entry.grantedByUserId) });
   }
   ledger.keeps(local.ledger);
+  if (carriedUsageAlreadyHere > 0) {
+    notes.push(
+      `${carriedUsageAlreadyHere} month(s) of carried usage are already here as the per-request debits they ` +
+        'collapse, and are not charged a second time — which is what re-importing a deployment’s own export ' +
+        'does (SUP-796).',
+    );
+  }
   if (grantsAlreadyMade > 0) {
     notes.push(
       `${grantsAlreadyMade} grant(s) to an operator were already made on this deployment and are not credited twice, ` +
@@ -1042,6 +1097,7 @@ export function planImport(bundle: ExportBundle, local: LocalState, options: Pla
         capabilities: model.capabilities,
         promptPer1mMicros: model.promptPer1mMicros,
         completionPer1mMicros: model.completionPer1mMicros,
+        audioPerSecondMicros: model.audioPerSecondMicros,
       } satisfies ExternalModelRefresh);
       if (changes) {
         models.toRefresh += 1;

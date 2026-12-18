@@ -13,6 +13,7 @@ export const RouteCapabilityEnum = {
   CHAT: 'chat',
   COMPLETIONS: 'completions',
   EMBEDDINGS: 'embeddings',
+  TRANSCRIPTION: 'transcription',
 } as const satisfies Record<string, RouteCapability>;
 
 registerEnumType(RouteCapabilityEnum, {
@@ -38,6 +39,7 @@ export const ModelCapabilityEnum = {
   CHAT: 'chat',
   COMPLETIONS: 'completions',
   EMBEDDINGS: 'embeddings',
+  TRANSCRIPTION: 'transcription',
   TOOLS: 'tools',
   STREAMING: 'streaming',
 } as const satisfies Record<string, ServedCapability>;
@@ -45,10 +47,11 @@ export const ModelCapabilityEnum = {
 registerEnumType(ModelCapabilityEnum, {
   name: 'ModelCapability',
   description:
-    'Something the router does with this model: a route it accepts (CHAT, COMPLETIONS, EMBEDDINGS), tool ' +
-    'definitions forwarded and tool-call deltas relayed untouched (TOOLS), or `stream: true` honoured ' +
-    '(STREAMING). Derived from the declared `RouteCapability` list, so it cannot claim what the surface ' +
-    'does not serve.',
+    'Something the router does with this model: a route it accepts (CHAT, COMPLETIONS, EMBEDDINGS, ' +
+    'TRANSCRIPTION), tool definitions forwarded and tool-call deltas relayed untouched (TOOLS), or ' +
+    '`stream: true` honoured (STREAMING). Derived from the declared `RouteCapability` list, so it cannot ' +
+    'claim what the surface does not serve. TRANSCRIPTION never brings STREAMING with it: ' +
+    '`POST /v1/audio/transcriptions` is synchronous.',
 });
 
 /**
@@ -83,6 +86,15 @@ export class PricingModel {
 
   @Field(() => String, { description: 'Micro-USD per 1M completion tokens.' })
   completionPer1m!: string;
+
+  @Field(() => String, {
+    nullable: true,
+    description:
+      'Micro-USD per **second** of audio, for a model that serves TRANSCRIPTION (SUP-1128). Null for every ' +
+      'other model: a transcription is metered in seconds of speech, not tokens, so the two per-million ' +
+      'figures say nothing about it and a zero here would read as "free" rather than "not this route".',
+  })
+  audioPerSecond!: string | null;
 }
 
 /**

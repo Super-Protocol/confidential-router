@@ -93,7 +93,12 @@ export const VERIFIED_ENDPOINT = {
       upstreamModel: 'qwen3-coder-30b',
       contextLength: 131072,
       capabilities: ['CHAT' as const],
-      pricing: { __typename: 'Pricing' as const, promptPer1m: '600000', completionPer1m: '900000' },
+      pricing: {
+        __typename: 'Pricing' as const,
+        promptPer1m: '600000',
+        completionPer1m: '900000',
+        audioPerSecond: null,
+      },
     },
   ],
   latestEvidence: EVIDENCE,

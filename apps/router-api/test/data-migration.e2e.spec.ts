@@ -13,6 +13,7 @@ import {
   decodeBundle,
   type ExportBundle,
   type ImportReport,
+  isCarriedUsage,
   isPerGenerationUsage,
 } from '../src/app/data-migration/index.js';
 import { ApiKey } from '../src/app/db/entities/api-key.entity.js';
@@ -52,6 +53,17 @@ const carriedKey = (workspaceId: string): RegExp => new RegExp(`^carried-usage:\
 const SEALED_UPSTREAM_KEY = 'v1.sealed-upstream-key-ciphertext';
 const UPSTREAM_MODEL_ID = 'partner/qwen-3-32b';
 const UPSTREAM_PROMPT_MICROS = 900_000;
+/**
+ * The audio unit on the same model (SUP-1128).
+ *
+ * On the existing upstream row rather than on a second one, because the question
+ * this fixture answers is whether the *column* survives a round trip — and a
+ * model that serves both a chat route and the audio one is a real registration,
+ * not a contrivance. What is not in the bundle disappears on the next rebuild,
+ * in silence, which is why a new price column gets an assertion rather than a
+ * reading of the export code.
+ */
+const UPSTREAM_AUDIO_MICROS = 1_200;
 const KEY_LIMIT_MICROS = 5_000_000;
 
 const ISSUE = `
@@ -282,9 +294,10 @@ async function usedDeployment(): Promise<Used> {
     endpointId: null,
     externalEndpointId: upstreamId,
     contextLength: 32_768,
-    capabilities: ['chat'],
+    capabilities: ['chat', 'transcription'],
     promptPer1mMicros: UPSTREAM_PROMPT_MICROS,
     completionPer1mMicros: 1_800_000,
+    audioPerSecondMicros: UPSTREAM_AUDIO_MICROS,
     enabled: true,
     updatedAt: new Date(),
   });
@@ -463,6 +476,14 @@ describe('deployment export', () => {
     expect(bundle.data.externalEndpoints[0]).toMatchObject({
       name: 'partner-cloud',
       pinnedEvidenceDigest: 'sha256/approved-deployment',
+    });
+    // Every price the catalogue holds, the per-second audio one included: a
+    // column the bundle omits is a column the next rebuild loses (SUP-1128).
+    expect(bundle.data.externalEndpoints[0]?.models[0]).toMatchObject({
+      id: UPSTREAM_MODEL_ID,
+      capabilities: ['chat', 'transcription'],
+      promptPer1mMicros: String(UPSTREAM_PROMPT_MICROS),
+      audioPerSecondMicros: String(UPSTREAM_AUDIO_MICROS),
     });
   });
 
@@ -647,6 +668,14 @@ describe('deployment import', () => {
     });
     expect(report.notes.join(' ')).toContain('without an upstream API key');
 
+    // …and its catalogue arrived whole, per-second price and audio capability
+    // included, so a transcription costs here what it cost there (SUP-1128).
+    expect(await target.getRepository(Model).findOneByOrFail({ id: UPSTREAM_MODEL_ID })).toMatchObject({
+      capabilities: ['chat', 'transcription'],
+      promptPer1mMicros: UPSTREAM_PROMPT_MICROS,
+      audioPerSecondMicros: UPSTREAM_AUDIO_MICROS,
+    });
+
     // An imported account carries no credential of any kind — and there is no
     // password for anyone to have set on it in the meantime (SUP-269). Its owner
     // proves the address again with a mailed code, and lands in the account that
@@ -770,12 +799,13 @@ describe('deployment import', () => {
     // replaces a per-generation `usage` debit with one carried entry per
     // workspace per month, keyed `carried-usage:<month>:<workspaceId>`. That key
     // cannot collide with the `generation:<id>` keys it stands for, so importing
-    // a deployment's export back into *that same deployment* writes the carried
-    // entry beside the debits it summarises and charges the workspace twice.
-    // Nothing in the redeploy runbook does that — the import's target is always
-    // a fresh deployment — but the console offers both buttons on one screen.
-    // Filed as SUP-796 rather than fixed here: it belongs to the ledger, not to
-    // the carried redemptions.
+    // a deployment's export back into *that same deployment* used to write the
+    // carried entry beside the debits it summarises and charge the workspace
+    // twice. Nothing in the redeploy runbook does that — the import's target is
+    // always a fresh deployment — but the console offers both buttons on one
+    // screen, which is how it was reached. Fixed under SUP-796 and covered by
+    // "re-imports a deployment's own export as a no-op" below; the file is still
+    // not byte-identical, which is this note's original point.
   });
 
   it('carries the operator behind a hand-written credit entry, remapped to their id here', async () => {
@@ -1021,6 +1051,46 @@ describe('deployment import', () => {
     expect(await dataSourceOf(b.harness).getRepository(CreditTransaction).count()).toBe(ledger);
   });
 
+  /**
+   * The operator's own export, handed straight back to the deployment that wrote
+   * it (SUP-446) — the flow the console's Export & import section documents, and
+   * the one shape every test above misses: they all import into a *second*
+   * deployment, which holds no per-request debits of its own.
+   *
+   * It has to read as a clean retry, and it has to move no money. The export
+   * replaces a workspace's per-request `usage` debits with one carried entry per
+   * month (`carryUsageForward`), whose id is not in this deployment's ledger —
+   * while the money it states is, as the debits it collapsed. Creating it charged
+   * every one of those requests a second time: `ada@example.test` lost a further
+   * $1.50 of a $25 grant, down to the cached balance, with the report saying
+   * "1 created" and nothing saying why.
+   */
+  it('re-imports a deployment\u2019s own export as a no-op, and charges its usage once', async () => {
+    const { a } = await usedDeployment();
+    const file = await exportFile(a.operator);
+    const sha = decodeBundle(file).integrity.contentSha256;
+    const dataSource = dataSourceOf(a.harness);
+    const before = await balancesByEmail(a.harness);
+    const ledgerBefore = await dataSource.getRepository(CreditTransaction).count();
+    // The bundle really does carry the collapsed form \u2014 otherwise this test would
+    // pass for the wrong reason the day `carryUsageForward` stops collapsing.
+    expect(decodeBundle(file).data.creditLedger.filter(isCarriedUsage)).toHaveLength(1);
+
+    const preview = await dryRun(a.operator, file);
+    expect(preview).toMatchObject({ applied: false, ok: true, refusals: [] });
+    for (const entry of preview.sections) {
+      expect(entry, entry.section).toMatchObject({ toCreate: 0, toRefresh: 0, conflicts: [] });
+    }
+    expect(preview.notes.join(' ')).toContain('not charged a second time');
+
+    const report = await apply(a.operator, file, sha);
+    expect(report).toMatchObject({ applied: true, ok: true });
+    expect(section(report, 'creditLedger')).toMatchObject({ toCreate: 0, conflicts: [] });
+    // Nothing moved: not a balance, and not a row.
+    expect(await balancesByEmail(a.harness)).toEqual(before);
+    expect(await dataSource.getRepository(CreditTransaction).count()).toBe(ledgerBefore);
+  });
+
   it('takes a second export to catch up the drift, and keeps the account that verified it', async () => {
     // The cutover shape SUP-481 is about: A keeps serving while B is imported
     // and verified, so the last step before the handover is a second import —
@@ -1121,6 +1191,7 @@ describe('deployment import', () => {
     // The price followed; the operator's own switch and sealed key did not move.
     expect(await target.getRepository(Model).findOneByOrFail({ id: UPSTREAM_MODEL_ID })).toMatchObject({
       promptPer1mMicros: UPSTREAM_PROMPT_MICROS * 2,
+      audioPerSecondMicros: UPSTREAM_AUDIO_MICROS,
       externalEndpointId: (await target.getRepository(ExternalEndpoint).findOneByOrFail({ name: 'partner-cloud' })).id,
     });
     expect(await target.getRepository(ExternalEndpoint).findOneByOrFail({ name: 'partner-cloud' })).toMatchObject({

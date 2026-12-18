@@ -3,7 +3,13 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { ModelCatalogueQuery } from '../../generated/graphql';
-import { catalogueData, externalModel, snpConfigModel, verifiedUpstream } from '../../test-fixtures';
+import {
+  catalogueData,
+  externalModel,
+  snpConfigModel,
+  transcriptionModel,
+  verifiedUpstream,
+} from '../../test-fixtures';
 import { renderWithApollo } from '../../test-utils';
 import { MODEL_CATALOGUE_QUERY, ModelsScreen } from './models-screen';
 
@@ -269,5 +275,40 @@ describe('ModelsScreen, external models', () => {
     renderWithApollo(<ModelsScreen />, { mocks: [catalogueMock(catalogueData({ models: [externalModel()] }))] });
 
     expect(await screen.findByText(/1 model served from external endpoints\./)).toBeInTheDocument();
+  });
+
+  /**
+   * A speech-to-text row (SUP-1128): metered per second, no context window, and
+   * marked as such beside its name — because that badge is what tells a reader
+   * why the three token cells beside it are empty.
+   */
+  describe('a speech-to-text model', () => {
+    const withAudio = () => catalogueData({ models: [...catalogueData().models, transcriptionModel()] });
+
+    it('shows the capability, the per-second price and no context window', async () => {
+      renderWithApollo(<ModelsScreen />, { mocks: [catalogueMock(withAudio())] });
+
+      const row = within(await screen.findByRole('table', { name: 'Model catalogue' })).getByRole('row', {
+        name: /Whisper large-v3-turbo/,
+      });
+      expect(within(row).getByText('Speech-to-text')).toBeInTheDocument();
+      expect(within(row).getByText('$0.0001')).toBeInTheDocument();
+      // An em dash, not `0`: this model has no text window at all.
+      expect(within(row).getAllByText('—').length).toBeGreaterThan(0);
+    });
+
+    it('keeps the audio column off a catalogue that serves no audio route', async () => {
+      renderWithApollo(<ModelsScreen />, { mocks: [catalogueMock(catalogueData())] });
+
+      const table = await screen.findByRole('table', { name: 'Model catalogue' });
+      expect(within(table).queryByRole('columnheader', { name: 'Audio /sec' })).not.toBeInTheDocument();
+    });
+
+    it('adds the audio column as soon as one model has one', async () => {
+      renderWithApollo(<ModelsScreen />, { mocks: [catalogueMock(withAudio())] });
+
+      const table = await screen.findByRole('table', { name: 'Model catalogue' });
+      expect(within(table).getByRole('columnheader', { name: 'Audio /sec' })).toBeInTheDocument();
+    });
   });
 });

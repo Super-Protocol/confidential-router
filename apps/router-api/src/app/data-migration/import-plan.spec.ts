@@ -3,6 +3,7 @@ import { generationLedgerKey } from '../billing/ledger.keys.js';
 import {
   buildBundle,
   carriedUsageKey,
+  carryUsageForward,
   contentSha256,
   countsOf,
   EXPORT_FORMAT,
@@ -103,6 +104,7 @@ function model(
     capabilities: ['chat'],
     promptPer1mMicros: '1000000',
     completionPer1mMicros: '2000000',
+    audioPerSecondMicros: '0',
     enabled: true,
     ...extra,
   };
@@ -301,6 +303,7 @@ function localModelOf(
     capabilities: row.capabilities,
     promptPer1mMicros: row.promptPer1mMicros,
     completionPer1mMicros: row.completionPer1mMicros,
+    audioPerSecondMicros: row.audioPerSecondMicros,
     ...extra,
   };
 }
@@ -324,13 +327,36 @@ const EMPTY: LocalState = {
   priorImports: [],
 };
 
+/**
+ * A ledger row as the plan compares it.
+ *
+ * `workspaceId` / `kind` / `createdAt` are there for carried usage alone
+ * (SUP-446); everything else collides on the id and the idempotency key, which
+ * is why the defaults below are the uninteresting ones.
+ */
+function localLedgerRow(row: {
+  id: string;
+  idempotencyKey: string;
+  workspaceId?: string;
+  kind?: string;
+  createdAt?: string;
+}): LocalState['ledger'][number] {
+  return {
+    id: row.id,
+    idempotencyKey: row.idempotencyKey,
+    workspaceId: row.workspaceId ?? 'ws-unrelated',
+    kind: row.kind ?? 'grant',
+    createdAt: row.createdAt ?? AT,
+  };
+}
+
 /** A deployment its operator has just claimed: a new id, a personal workspace, the sign-up grant. */
 const CLAIMED: LocalState = {
   ...EMPTY,
   users: [{ id: 'op-new', email: OPERATOR }],
   workspaces: [ownWorkspace('ws-new', 'admin')],
   members: [{ workspaceId: 'ws-new', userId: 'op-new', role: 'owner' }],
-  ledger: [{ id: 'tx-new', idempotencyKey: 'signup:op-new' }],
+  ledger: [localLedgerRow({ id: 'tx-new', idempotencyKey: 'signup:op-new' })],
 };
 
 /**
@@ -349,10 +375,8 @@ function importedInto(data: ExportData, extra: Partial<LocalState> = {}): LocalS
       ...data.workspaceMembers.filter((row) => row.userId !== 'op-old'),
     ],
     ledger: [
-      { id: 'tx-new', idempotencyKey: 'signup:op-new' },
-      ...data.creditLedger
-        .filter((row) => row.id !== 'tx-op')
-        .map(({ id, idempotencyKey }) => ({ id, idempotencyKey })),
+      localLedgerRow({ id: 'tx-new', idempotencyKey: 'signup:op-new' }),
+      ...data.creditLedger.filter((row) => row.id !== 'tx-op').map((row) => localLedgerRow(row)),
     ],
     inviteCodes: data.inviteCodes.map((row) => localCodeOf(row)),
     redemptions: data.inviteRedemptions.map(({ id, userId }) => ({ id, userId })),
@@ -373,7 +397,7 @@ function verifiedBy(local: LocalState): LocalState {
     users: [...local.users, { id: 'qa', email: 'qa@example.test' }],
     workspaces: [...local.workspaces, ownWorkspace('ws-qa', 'qa')],
     members: [...local.members, { workspaceId: 'ws-qa', userId: 'qa', role: 'owner' }],
-    ledger: [...local.ledger, { id: 'tx-qa-spend', idempotencyKey: 'usage:gen-qa-1' }],
+    ledger: [...local.ledger, localLedgerRow({ id: 'tx-qa-spend', idempotencyKey: 'usage:gen-qa-1' })],
     apiKeys: [...local.apiKeys, ownKey('key-qa', 'd4'.repeat(32))],
     // A model of this deployment's own config, which is nobody's drift.
     models: [...local.models, localModelOf(model('cfg-model'), null)],
@@ -469,6 +493,77 @@ describe('planImport', () => {
     expect(ledger.reduce((sum, row) => sum + BigInt(row.amountMicros), 0n)).toBe(
       BigInt(data.workspaces[0]?.balanceMicros ?? 0) + BigInt(data.workspaces[1]?.balanceMicros ?? 0),
     );
+  });
+
+  /**
+   * The three per-request debits a deployment that has served requests holds.
+   *
+   * They never appear in a bundle — the export collapses them — so a fixture
+   * that wants both sides has to hold them locally and collapse them on the way
+   * into the file, exactly as `DataExportService` does.
+   */
+  const perRequestDebits = ['-5', '-7', '-4'].map((micros, index) => ({
+    id: `tx-gen-${index}`,
+    workspaceId: 'ws-ada',
+    kind: 'usage' as const,
+    amountMicros: micros,
+    reference: `gen-${index}`,
+    description: null,
+    idempotencyKey: generationLedgerKey(`gen-${index}`),
+    grantedByUserId: null,
+    createdAt: '2026-10-19T12:00:00.000Z',
+  }));
+
+  /**
+   * The same deployment, handed its own export back (SUP-446).
+   *
+   * `carryUsageForward` replaces per-request `usage` debits with one carried
+   * entry per month, so the row arriving names a bucket rather than a row that
+   * is here — while the money it states already is, as the debits the bucket was
+   * made from. Creating it debits every one of those requests again.
+   */
+  it('does not charge carried usage this deployment already holds per request', () => {
+    const data = exported();
+    const held = [...data.creditLedger, ...perRequestDebits];
+    // What the deployment holds, and what its own export therefore says.
+    data.creditLedger = carryUsageForward(held, 'this deployment');
+    (data.workspaces[1] as { balanceMicros: string }).balanceMicros = String(100_000_000 - 16);
+    const itself: LocalState = {
+      ...EMPTY,
+      users: data.users.map(({ id, email }) => ({ id, email })),
+      workspaces: data.workspaces.map((row) => localWorkspaceOf(row)),
+      members: data.workspaceMembers,
+      ledger: held.map((row) => localLedgerRow(row)),
+      inviteCodes: data.inviteCodes.map((row) => localCodeOf(row)),
+      redemptions: data.inviteRedemptions.map(({ id, userId }) => ({ id, userId })),
+      carriedRedemptions: data.inviteCarriedRedemptions.map(({ id }) => ({ id })),
+      apiKeys: data.apiKeys.map((row) => localKeyOf(row)),
+      trustedMeasurements: data.trustedMeasurements.map(({ id, measurement }) => ({ id, measurement })),
+    };
+
+    const plan = planImport(bundleOf(data), itself, options);
+
+    expect(planIsClean(plan)).toBe(true);
+    // Nothing to write, and in particular not the carried entry.
+    expect(plan.writes.creditLedger).toEqual([]);
+    expect(sectionsOf(plan).creditLedger).toMatchObject({ toCreate: 0, conflicts: [] });
+    expect(plan.notes.join(' ')).toContain('not charged a second time');
+  });
+
+  /**
+   * The ordinary cutover, which must keep working: the money is *not* here, so
+   * the carried entry is the only record of it and has to be created.
+   */
+  it('still creates carried usage on a deployment that holds none of it', () => {
+    const data = exported();
+    data.creditLedger = carryUsageForward([...data.creditLedger, ...perRequestDebits], 'the old deployment');
+    (data.workspaces[1] as { balanceMicros: string }).balanceMicros = String(100_000_000 - 16);
+
+    const plan = planImport(bundleOf(data), EMPTY, options);
+
+    expect(planIsClean(plan)).toBe(true);
+    expect(plan.writes.creditLedger.map((row) => row.id)).toContain(carriedUsageKey('ws-ada', '2026-10'));
+    expect(plan.notes.join(' ')).not.toContain('not charged a second time');
   });
 
   it('says nothing about carried usage for a bundle that has none', () => {
@@ -615,7 +710,7 @@ describe('planImport', () => {
       users: data.users.map(({ id, email }) => ({ id, email })),
       workspaces: data.workspaces.map((row) => localWorkspaceOf(row)),
       members: data.workspaceMembers,
-      ledger: data.creditLedger.map(({ id, idempotencyKey }) => ({ id, idempotencyKey })),
+      ledger: data.creditLedger.map((row) => localLedgerRow(row)),
       inviteCodes: data.inviteCodes.map((row) => localCodeOf(row)),
       redemptions: data.inviteRedemptions.map(({ id, userId }) => ({ id, userId })),
       carriedRedemptions: data.inviteCarriedRedemptions.map(({ id }) => ({ id })),

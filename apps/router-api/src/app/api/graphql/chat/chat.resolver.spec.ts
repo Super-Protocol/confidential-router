@@ -31,6 +31,7 @@ function model(id: string, capabilities: CatalogModel['capabilities']): CatalogM
     capabilities,
     promptPer1mMicros: 1,
     completionPer1mMicros: 1,
+    audioPerSecondMicros: 0,
     endpoint: { id: 'ep-1', name: 'router', hostname: 'router.test', declaredImages: null },
     updatedAt: new Date('2026-09-01T00:00:00.000Z'),
   };
@@ -53,6 +54,7 @@ function externalModel(id: string, capabilities: ExternalCatalogModel['capabilit
     capabilities,
     promptPer1mMicros: 1,
     completionPer1mMicros: 1,
+    audioPerSecondMicros: 0,
     endpoint: {
       id: 'ext-1',
       name: 'partner-cloud',

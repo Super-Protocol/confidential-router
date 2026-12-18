@@ -4,9 +4,12 @@ import type { Response as ExpressResponse } from 'express';
 import type { AuthenticatedApiKey } from '../../api-keys/index.js';
 import { bridgesCompletions } from '../../catalog/served-capabilities.js';
 import { routerConfig } from '../../config.js';
+import { audioDurationSeconds } from '../../metering/audio-duration.js';
+import { computeCostMicros } from '../../metering/pricing.js';
 import { estimatePromptTokens } from '../../metering/token-estimator.js';
 import { generationId } from '../../metering/ulid.js';
 import { type ApiKeyRequest, apiKeyOf } from './api-key.guard.js';
+import { type AudioUpload, parseAudioUpload, type RawUpstreamBody, rewriteUploadFields } from './audio-upload.js';
 import { clientOf } from './client-dimension.js';
 import { chatBodyForPrompt, textCompletionOf } from './completions-bridge.js';
 import { ExternalUpstreamClient } from './external-upstream.client.js';
@@ -18,7 +21,13 @@ import { GenerationRecorder } from './generation-recorder.service.js';
 import { LiteLlmClient } from './litellm.client.js';
 import { requestedModelSlug, resultOf } from './model-demand.js';
 import { OpenAiApiError, openAiErrors } from './openai-error.js';
-import { readUsage, shapeResponse } from './response-shaping.js';
+import {
+  readUsage,
+  shapeResponse,
+  shapeTranscription,
+  type TranscriptionFormat,
+  upstreamAudioSeconds,
+} from './response-shaping.js';
 import { formatDataEvent, SSE_DONE } from './sse.js';
 import {
   extensionFor,
@@ -67,7 +76,20 @@ export class GatewayService {
 
   async handle(request: ApiKeyRequest, response: ExpressResponse, kind: RouteKind): Promise<void> {
     const auth = apiKeyOf(request);
-    const body = bodyOf(request);
+    // A transcription arrives as `multipart/form-data`, parsed here rather than
+    // by a body parser: `configureApp` hands this route the raw bytes precisely
+    // so the audio part can be forwarded as the bytes the client sent. The form's
+    // text fields stand in for `body` everywhere below — admission resolves
+    // `model` from them and the parameter checks read them — and the bytes ride
+    // the context as `upload`.
+    const upload = kind === 'transcription' ? parseAudioUpload(contentTypeOf(request), rawBodyOf(request)) : null;
+    if (upload && !upload.file) {
+      // Refused here rather than forwarded: a form with no file part is a request
+      // the client has to fix, and sending it on would spend an upstream round
+      // trip to be told the same thing in somebody else's wording.
+      throw openAiErrors.missingField('file');
+    }
+    const body = upload ? { ...upload.fields } : bodyOf(request);
     const model = this.resolveAndReport(kind, body, auth);
     // The legacy route for a chat-only model is served here rather than refused
     // (SUP-450): the prompt becomes a chat request, and the answer is translated
@@ -80,7 +102,15 @@ export class GatewayService {
     const rateLimitHeaders = await this.policy.admit(auth);
 
     const start = await this.recorder.prepare(model);
-    const stream = kind !== 'embeddings' && body.stream === true;
+    // Neither route that answers one body streams, and they say so differently.
+    // Embeddings *ignores* `stream: true` — it has always answered one JSON body
+    // whatever was asked for. A transcription *refuses* it at admission
+    // (`gateway-policy.service.ts`), because the field would otherwise travel to
+    // an upstream that honours it and come back as a stream this path reads as
+    // one body. Both are absent from `servedCapabilities`' `streaming`, which
+    // reports what is honoured. The guard covers both regardless: there is no
+    // relay code path for a one-body route.
+    const stream = kind !== 'embeddings' && kind !== 'transcription' && body.stream === true;
     const clientWantsUsage = usageRequested(body);
 
     const context: GatewayContext = {
@@ -89,6 +119,7 @@ export class GatewayService {
       model,
       auth,
       body: upstreamBody,
+      upload,
       stream,
       upstreamPath: bridged ? UPSTREAM_PATHS.chat : UPSTREAM_PATHS[kind],
       bridged,
@@ -157,17 +188,20 @@ export class GatewayService {
 
     let upstreamResponse: Response;
     try {
+      const raw = upstreamUploadFor(context);
       upstreamResponse = leg
         ? await this.external.send({
             model: leg,
             path: context.upstreamPath,
-            body: upstreamBodyFor(context),
+            body: raw ? null : upstreamBodyFor(context),
+            raw,
             stream,
             signal: abort.signal,
           })
         : await this.upstream.send({
             path: context.upstreamPath,
-            body: upstreamBodyFor(context),
+            body: raw ? null : upstreamBodyFor(context),
+            raw,
             generationId: context.generationId,
             stream,
             signal: abort.signal,
@@ -198,19 +232,21 @@ export class GatewayService {
       return this.endBeforeTokens({ context, response, pending }, error);
     }
 
-    const outcome = stream
-      ? await relayStream({
-          context,
-          upstream: upstreamResponse,
-          response,
-          readTimeoutMs: leg ? this.external.readTimeoutMs : this.upstream.readTimeoutMs,
-          abort,
-          heartbeatIntervalMs,
-          failureMapper: leg
-            ? (failure): Promise<StreamFailure> => this.external.classifyStreamFailure(leg, failure)
-            : undefined,
-        })
-      : await this.completeOnce(context, upstreamResponse, response);
+    const outcome = context.upload
+      ? await this.completeTranscription(context, upstreamResponse, response)
+      : stream
+        ? await relayStream({
+            context,
+            upstream: upstreamResponse,
+            response,
+            readTimeoutMs: leg ? this.external.readTimeoutMs : this.upstream.readTimeoutMs,
+            abort,
+            heartbeatIntervalMs,
+            failureMapper: leg
+              ? (failure): Promise<StreamFailure> => this.external.classifyStreamFailure(leg, failure)
+              : undefined,
+          })
+        : await this.completeOnce(context, upstreamResponse, response);
 
     // The meter first, the rate limiter second. `settle` writes to a store that
     // can be unavailable, and a throw there used to lose the row of a request
@@ -307,9 +343,81 @@ export class GatewayService {
 
     return {
       ...counts,
+      audioSeconds: 0,
       status: 'ok',
       errorCode: null,
       finishReason: finishReasonOfBody(payload),
+      timeToFirstTokenMs: null,
+    };
+  }
+
+  /**
+   * A transcription that came back whole: metered in seconds, shaped into
+   * whichever of the three formats the client asked for (SUP-1128).
+   *
+   * The seconds come from the upstream's own `verbose_json.duration` — which is
+   * why the router asks for that shape whatever the client wanted — and from a
+   * container-header read of the upload when the upstream gave none. The
+   * fallback is an estimate and is recorded as plainly as an estimated token
+   * count is: the row holds the seconds, and nothing claims they came from the
+   * model. An upload this router cannot read a duration out of is metered at
+   * zero rather than at a guess, the same way `estimatePromptTokens` keeps its
+   * estimate low rather than invented.
+   *
+   * `finishReason` stays null: a transcription has no `finish_reason`, and
+   * putting `stop` there would invent an OpenAI field for a shape that has none.
+   */
+  private async completeTranscription(
+    context: GatewayContext,
+    upstream: Response,
+    response: ExpressResponse,
+  ): Promise<GenerationOutcome> {
+    const raw = await upstream.text();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      throw await this.fail(context, openAiErrors.backendError('The backend returned a body that is not JSON.'));
+    }
+    if (!payload || typeof payload !== 'object') {
+      throw await this.fail(context, openAiErrors.backendError('The backend returned an unexpected body.'));
+    }
+
+    const audioSeconds =
+      upstreamAudioSeconds(payload) ??
+      (context.upload?.file ? audioDurationSeconds(context.upload.file.bytes, context.upload.file.filename) : null) ??
+      0;
+    const format = transcriptionFormatOf(context.body);
+    const shaped = shapeTranscription(payload as Record<string, unknown>, format, {
+      audioSeconds,
+      costMicros: computeCostMicros({ promptTokens: 0, completionTokens: 0, audioSeconds }, context.model),
+      endpoint: context.model.endpoint.name,
+      evidenceDigest: context.evidenceDigest,
+    });
+
+    response.setHeader('X-Confidential-Router-Endpoint', context.model.endpoint.hostname);
+    response.setHeader('X-Confidential-Router-Generation-Id', context.generationId);
+    // The one route whose body may have nowhere to carry the digest: a
+    // `response_format=text` answer is the transcript and nothing else. The
+    // header is set for all three formats rather than only that one, so a client
+    // that reads it does not have to know which shape it asked for — the trust
+    // claim is the same claim either way (`docs/contracts/router-api.md`).
+    if (context.evidenceDigest) {
+      response.setHeader('X-Confidential-Router-Evidence-Digest', context.evidenceDigest);
+    }
+    if (shaped.text !== null) {
+      response.status(200).type('text/plain; charset=utf-8').send(shaped.text);
+    } else {
+      response.status(200).type('application/json').send(shaped.json);
+    }
+
+    return {
+      promptTokens: 0,
+      completionTokens: 0,
+      audioSeconds,
+      status: 'ok',
+      errorCode: null,
+      finishReason: null,
       timeToFirstTokenMs: null,
     };
   }
@@ -378,6 +486,7 @@ export class GatewayService {
     await this.recorder.finish(context, {
       promptTokens: 0,
       completionTokens: 0,
+      audioSeconds: 0,
       status: 'aborted',
       errorCode: null,
       finishReason: null,
@@ -394,6 +503,7 @@ export class GatewayService {
     await this.recorder.finish(context, {
       promptTokens: 0,
       completionTokens: 0,
+      audioSeconds: 0,
       status: 'error',
       errorCode: error.code,
       finishReason: null,
@@ -406,6 +516,39 @@ export class GatewayService {
 /** Narrows a resolved model to the external leg, or null for the LiteLLM one. */
 function externalOf(model: RoutedModel): ExternalModel | null {
   return model.external ? ({ ...model, external: model.external } as ExternalModel) : null;
+}
+
+/**
+ * The transcription route's body as `express.raw` left it.
+ *
+ * A `Buffer` is what the parser was given; anything else means the route was
+ * reached with a content type the raw parser did not claim — a client posting
+ * JSON to the audio path, most likely — and the multipart refusal is the honest
+ * answer to that.
+ */
+function rawBodyOf(request: ApiKeyRequest): Buffer {
+  const body = request.body;
+  if (!Buffer.isBuffer(body)) {
+    throw openAiErrors.invalidMultipart('The request must be multipart/form-data with a boundary parameter.');
+  }
+  return body;
+}
+
+function contentTypeOf(request: ApiKeyRequest): string | undefined {
+  const value = request.headers['content-type'];
+  return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * Which of the three shapes the client asked a transcription back in.
+ *
+ * Anything else has already been refused at admission
+ * (`gateway-policy.service.ts`), so an unrecognised value here can only be the
+ * absent one — and OpenAI's default is `json`.
+ */
+function transcriptionFormatOf(body: Record<string, unknown>): TranscriptionFormat {
+  const format = body.response_format;
+  return format === 'verbose_json' || format === 'text' ? format : 'json';
 }
 
 function bodyOf(request: ApiKeyRequest): Record<string, unknown> {
@@ -441,6 +584,27 @@ function upstreamBodyFor(context: GatewayContext): Record<string, unknown> {
     body.stream_options = { ...existing, include_usage: true };
   }
   return body;
+}
+
+/**
+ * The upload the upstream receives, or null on every JSON route.
+ *
+ * Two fields are rewritten and nothing else is: `model` becomes the name *that*
+ * upstream knows — the same rewrite {@link upstreamBodyFor} makes on a JSON body
+ * — and `response_format` becomes `verbose_json`, because the meter needs the
+ * `duration` only that shape carries. The client's own choice of format is
+ * honoured on the way back out instead (`shapeTranscription`).
+ *
+ * The audio part is not touched, by construction: `rewriteUploadFields` rebuilds
+ * the body from the parts `parseAudioUpload` produced, and the file part's body
+ * is a view onto the bytes the client sent.
+ */
+function upstreamUploadFor(context: GatewayContext): RawUpstreamBody | null {
+  const upload: AudioUpload | null = context.upload;
+  if (!upload) {
+    return null;
+  }
+  return rewriteUploadFields(upload, { model: context.model.upstreamModel, response_format: 'verbose_json' });
 }
 
 function finishReasonOfBody(payload: unknown): string | null {

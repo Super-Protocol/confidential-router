@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatCount, formatExact, formatMs, formatRatio, formatTokensPerSecond } from './metrics';
+import { formatAudioSeconds, formatCount, formatExact, formatMs, formatRatio, formatTokensPerSecond } from './metrics';
 
 describe('formatCount', () => {
   it('prints small counts exactly and large ones compactly', () => {
@@ -51,5 +51,24 @@ describe('formatRatio', () => {
   it('drops the decimal when there is nothing behind it', () => {
     expect(formatRatio(0.5)).toBe('50%');
     expect(formatRatio(0.842)).toBe('84.2%');
+  });
+});
+
+/** A transcription's billed quantity (SUP-1128). */
+describe('formatAudioSeconds', () => {
+  it('keeps hundredths for a voice note and whole seconds past ten', () => {
+    expect(formatAudioSeconds(3.52)).toBe('3.52 s');
+    expect(formatAudioSeconds(0.4)).toBe('0.4 s');
+    expect(formatAudioSeconds(42.3)).toBe('42 s');
+  });
+
+  it('reads a recording past a minute as minutes and seconds', () => {
+    expect(formatAudioSeconds(64)).toBe('1:04');
+    expect(formatAudioSeconds(182)).toBe('3:02');
+  });
+
+  it('rolls a rounded-up remainder into the minute rather than printing 1:60', () => {
+    expect(formatAudioSeconds(119.6)).toBe('2:00');
+    expect(formatAudioSeconds(59.7)).toBe('1:00');
   });
 });

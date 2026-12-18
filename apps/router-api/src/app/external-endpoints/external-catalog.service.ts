@@ -30,6 +30,8 @@ export interface ExternalCatalogModel {
   capabilities: ModelCapability[];
   promptPer1mMicros: number;
   completionPer1mMicros: number;
+  /** Micro-USD per second of audio; zero unless the model declares `transcription`. */
+  audioPerSecondMicros: number;
   endpoint: ExternalCatalogEndpoint;
   updatedAt: Date;
 }
@@ -98,6 +100,7 @@ export interface ExternalCatalogueEntry {
   capabilities: ModelCapability[];
   promptPer1mMicros: number;
   completionPer1mMicros: number;
+  audioPerSecondMicros: number;
   /** Whether this router will route to it right now — the endpoint holds a live admitting verdict. */
   available: boolean;
   upstream: ExternalCatalogueUpstream;
@@ -304,6 +307,7 @@ export class ExternalCatalogService {
         capabilities: row.capabilities,
         promptPer1mMicros: row.promptPer1mMicros,
         completionPer1mMicros: row.completionPer1mMicros,
+        audioPerSecondMicros: row.audioPerSecondMicros,
         endpoint: {
           id: endpoint.id,
           name: endpoint.name,
@@ -357,6 +361,7 @@ function catalogueEntryOf(row: Model, endpoint: ExternalEndpoint): ExternalCatal
     capabilities: row.capabilities,
     promptPer1mMicros: row.promptPer1mMicros,
     completionPer1mMicros: row.completionPer1mMicros,
+    audioPerSecondMicros: row.audioPerSecondMicros,
     available: endpoint.status === 'verified',
     upstream: {
       id: endpoint.id,

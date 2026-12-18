@@ -39,6 +39,8 @@ export interface ExternalModelSpec {
   capabilities: ModelCapability[];
   promptPer1mMicros: number;
   completionPer1mMicros: number;
+  /** Micro-USD per second of audio; zero unless `capabilities` declares `transcription`. */
+  audioPerSecondMicros: number;
 }
 
 export interface RegisterExternalEndpointSpec {
@@ -759,6 +761,7 @@ export class ExternalEndpointAdminService {
         capabilities: model.capabilities,
         promptPer1mMicros: model.promptPer1mMicros,
         completionPer1mMicros: model.completionPer1mMicros,
+        audioPerSecondMicros: model.audioPerSecondMicros,
         enabled: true,
         updatedAt: now,
       });

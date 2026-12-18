@@ -550,9 +550,14 @@ export class ExternalModelInputModel {
   @Length(1, 255)
   upstreamModel!: string;
 
-  @Field(() => Int)
+  @Field(() => Int, {
+    description:
+      'Tokens of context the upstream serves. `0` is accepted for a TRANSCRIPTION-only model, which has no ' +
+      'text window — `GET /v1/models` then reports its `context_length` as null rather than as an invented ' +
+      'figure (SUP-1128).',
+  })
   @IsInt()
-  @Min(1)
+  @Min(0)
   @Max(100_000_000)
   contextLength!: number;
 
@@ -562,7 +567,9 @@ export class ExternalModelInputModel {
       'Which routes the upstream serves itself. Defaults to CHAT — the one every OpenAI-compatible upstream ' +
       'serves — and the router then serves /v1/completions for it by wrapping the prompt. Add COMPLETIONS when ' +
       'the upstream serves the legacy route natively (vLLM and SGLang do), which forwards it verbatim and keeps ' +
-      '`suffix` infilling working. What the catalogue ends up reporting is `Model.capabilities`, derived from this.',
+      '`suffix` infilling working. TRANSCRIPTION is the audio route and is metered per second instead of per ' +
+      'token — set `audioPerSecondMicros` with it. What the catalogue ends up reporting is ' +
+      '`Model.capabilities`, derived from this.',
   })
   @IsOptional()
   @IsArray()
@@ -577,6 +584,16 @@ export class ExternalModelInputModel {
   @Field(() => String, { description: 'Micro-USD per 1M completion tokens.' })
   @Matches(MICROS)
   completionPer1mMicros!: string;
+
+  @Field(() => String, {
+    nullable: true,
+    description:
+      'Micro-USD per **second** of audio, for a model whose capabilities include TRANSCRIPTION (SUP-1128). ' +
+      'Defaults to "0", which is what a model that serves no audio route costs on one.',
+  })
+  @IsOptional()
+  @Matches(MICROS)
+  audioPerSecondMicros?: string;
 }
 
 @InputType('RegisterExternalEndpointInput')

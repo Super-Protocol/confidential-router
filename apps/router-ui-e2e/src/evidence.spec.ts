@@ -256,6 +256,34 @@ test.describe('Models, with an external endpoint', () => {
     await expect(ownRow.getByText(/by this router/)).toHaveCount(0);
   });
 
+  /**
+   * The speech-to-text row, in a real browser (SUP-1128).
+   *
+   * Three cells go quiet and two things appear, and that combination is what a
+   * component test asserts but cannot show: a reader has to be able to tell at a
+   * glance why a row priced per second has no context window and no per-token
+   * price.
+   */
+  test('shows a speech-to-text model priced per second, with no context window', async ({ page, baseURL }) => {
+    await mockClipboard(page);
+    await signIn(page, baseURL as string, mixed);
+    await page.goto('/models');
+
+    const table = page.getByRole('table', { name: 'Model catalogue' });
+    const audioRow = table.getByRole('row', { name: /Whisper large-v3-turbo/ });
+    await expect(audioRow).toBeVisible();
+    await expect(audioRow).toContainText('Speech-to-text');
+    // $0.0001 per second of audio, in the column that only exists because this
+    // deployment serves the route.
+    await expect(table.getByRole('columnheader', { name: 'Audio /sec' })).toBeVisible();
+    await expect(audioRow).toContainText('$0.0001');
+
+    // And the token columns say "not this unit" rather than a figure: a chat row
+    // beside it still prices per million.
+    await expect(table.getByRole('row', { name: /Llama 3\.3 70B Instruct/ })).toContainText('$0.28');
+    await expect(audioRow).not.toContainText('$0.28');
+  });
+
   test('says whose verdict it is, and that it covers the approved deployment', async ({ page, baseURL }) => {
     await mockClipboard(page);
     await signIn(page, baseURL as string, mixed);

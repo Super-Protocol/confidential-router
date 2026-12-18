@@ -11,6 +11,7 @@ import {
   type SessionUser,
   UserProfileService,
 } from '../../../auth/index.js';
+import { metersAudio } from '../../../catalog/served-capabilities.js';
 import { routerConfig } from '../../../config.js';
 import type { EvidenceSnapshot } from '../../../db/entities/evidence-snapshot.entity.js';
 import type { ExternalEndpointEvent } from '../../../db/entities/external-endpoint-event.entity.js';
@@ -548,6 +549,7 @@ function modelSpec(input: ExternalModelInputModel): ExternalModelSpec {
     capabilities: input.capabilities ?? [...DEFAULT_CAPABILITIES],
     promptPer1mMicros: Number(input.promptPer1mMicros),
     completionPer1mMicros: Number(input.completionPer1mMicros),
+    audioPerSecondMicros: Number(input.audioPerSecondMicros ?? '0'),
   };
 }
 
@@ -587,6 +589,7 @@ function externalModel(row: Model, admin: boolean): ExternalModelModel {
     pricing: {
       promptPer1m: String(row.promptPer1mMicros),
       completionPer1m: String(row.completionPer1mMicros),
+      audioPerSecond: metersAudio(row.capabilities) ? String(row.audioPerSecondMicros) : null,
     },
     capabilities: row.capabilities,
   };

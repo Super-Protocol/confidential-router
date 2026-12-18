@@ -58,6 +58,7 @@ function model(listenPort: number, overrides: Partial<ExternalRoute> = {}): Rout
     capabilities: ['chat'],
     promptPer1mMicros: 1,
     completionPer1mMicros: 1,
+    audioPerSecondMicros: 0,
     origin: 'external',
     endpoint: { id: 'xep-1', name: 'partner-cloud', hostname: 'api.partner.example' },
     external,
@@ -102,6 +103,37 @@ describe('send', () => {
     expect(seen.url).toBe('/v1/chat/completions');
     expect(seen.authorization).toBe('Bearer plain-of-v1.sealed');
     expect(seen.accept).toBe('application/json');
+  });
+
+  /**
+   * The transcription upload (SUP-1128): the client's own `content-type`,
+   * boundary and all, and the bytes untouched — a `JSON.stringify` here would
+   * corrupt every recording.
+   */
+  it('forwards a raw upload with the client’s content type and body bytes', async () => {
+    let seen: { contentType?: string; body?: Buffer } = {};
+    const port = await serving((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        seen = { contentType: request.headers['content-type'], body: Buffer.concat(chunks) };
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end('{}');
+      });
+    });
+    const bytes = Buffer.from('--b\r\nContent-Disposition: form-data; name="model"\r\n\r\nx\r\n--b--\r\n', 'utf8');
+
+    await clientFor().send({
+      model: model(port),
+      path: '/v1/audio/transcriptions',
+      body: null,
+      raw: { contentType: 'multipart/form-data; boundary=b', bytes },
+      stream: false,
+      signal: AbortSignal.timeout(5_000),
+    });
+
+    expect(seen.contentType).toBe('multipart/form-data; boundary=b');
+    expect(seen.body?.equals(bytes)).toBe(true);
   });
 
   it('asks for an event stream when the client streams', async () => {

@@ -9,11 +9,18 @@
 export interface TokenUsage {
   promptTokens: number;
   completionTokens: number;
+  /**
+   * Seconds of audio transcribed, for `POST /v1/audio/transcriptions`
+   * (SUP-1128). Absent — and zero — on every token-metered route.
+   */
+  audioSeconds?: number;
 }
 
 export interface ModelPricing {
   promptPer1mMicros: number;
   completionPer1mMicros: number;
+  /** Micro-USD per second of audio; absent on a model that serves no audio route. */
+  audioPerSecondMicros?: number;
 }
 
 const PER_MILLION = 1_000_000;
@@ -25,7 +32,13 @@ export function computeCostMicros(usage: TokenUsage, pricing: ModelPricing): num
   const numerator =
     Math.max(0, usage.promptTokens) * pricing.promptPer1mMicros +
     Math.max(0, usage.completionTokens) * pricing.completionPer1mMicros;
-  return Math.ceil(numerator / PER_MILLION);
+  // Audio is already priced in micro-USD per second, so it joins the sum rather
+  // than the quotient — and it joins it *inside* the `ceil`, which keeps one
+  // rounding decision per request. Rounding the seconds instead would bill a
+  // 3.2-second clip as four and then report four on a screen that is meant to
+  // show what was transcribed (`generations.audioSeconds`).
+  const audioMicros = Math.max(0, usage.audioSeconds ?? 0) * (pricing.audioPerSecondMicros ?? 0);
+  return Math.ceil(numerator / PER_MILLION + audioMicros);
 }
 
 /**

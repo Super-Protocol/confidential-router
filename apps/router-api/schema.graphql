@@ -948,12 +948,21 @@ enum ExternalEndpointStatus {
 """A model on an external endpoint, and what this router charges for it."""
 input ExternalModelInput {
   """
-  Which routes the upstream serves itself. Defaults to CHAT — the one every OpenAI-compatible upstream serves — and the router then serves /v1/completions for it by wrapping the prompt. Add COMPLETIONS when the upstream serves the legacy route natively (vLLM and SGLang do), which forwards it verbatim and keeps `suffix` infilling working. What the catalogue ends up reporting is `Model.capabilities`, derived from this.
+  Micro-USD per **second** of audio, for a model whose capabilities include TRANSCRIPTION (SUP-1128). Defaults to "0", which is what a model that serves no audio route costs on one.
+  """
+  audioPerSecondMicros: String
+
+  """
+  Which routes the upstream serves itself. Defaults to CHAT — the one every OpenAI-compatible upstream serves — and the router then serves /v1/completions for it by wrapping the prompt. Add COMPLETIONS when the upstream serves the legacy route natively (vLLM and SGLang do), which forwards it verbatim and keeps `suffix` infilling working. TRANSCRIPTION is the audio route and is metered per second instead of per token — set `audioPerSecondMicros` with it. What the catalogue ends up reporting is `Model.capabilities`, derived from this.
   """
   capabilities: [RouteCapability!]
 
   """Micro-USD per 1M completion tokens."""
   completionPer1mMicros: String!
+
+  """
+  Tokens of context the upstream serves. `0` is accepted for a TRANSCRIPTION-only model, which has no text window — `GET /v1/models` then reports its `context_length` as null rather than as an invented figure (SUP-1128).
+  """
   contextLength: Int!
 
   """
@@ -1107,6 +1116,11 @@ type Generation {
 
   """Null once the key has been deleted."""
   apiKeyName: String
+
+  """
+  Seconds of audio transcribed, for a `POST /v1/audio/transcriptions` request; `0` on every token-metered route (SUP-1128). The quantity this row was billed on, where the two token counts are the quantity for every other route.
+  """
+  audioSeconds: Float!
   completionTokens: Int!
 
   """Cost in micro-USD."""
@@ -1572,7 +1586,7 @@ type Model {
 }
 
 """
-Something the router does with this model: a route it accepts (CHAT, COMPLETIONS, EMBEDDINGS), tool definitions forwarded and tool-call deltas relayed untouched (TOOLS), or `stream: true` honoured (STREAMING). Derived from the declared `RouteCapability` list, so it cannot claim what the surface does not serve.
+Something the router does with this model: a route it accepts (CHAT, COMPLETIONS, EMBEDDINGS, TRANSCRIPTION), tool definitions forwarded and tool-call deltas relayed untouched (TOOLS), or `stream: true` honoured (STREAMING). Derived from the declared `RouteCapability` list, so it cannot claim what the surface does not serve. TRANSCRIPTION never brings STREAMING with it: `POST /v1/audio/transcriptions` is synchronous.
 """
 enum ModelCapability {
   CHAT
@@ -1580,6 +1594,7 @@ enum ModelCapability {
   EMBEDDINGS
   STREAMING
   TOOLS
+  TRANSCRIPTION
 }
 
 """
@@ -1766,6 +1781,11 @@ input PinExternalEndpointDigestInput {
 Frozen at request time onto every generation, so a config change cannot rewrite history.
 """
 type Pricing {
+  """
+  Micro-USD per **second** of audio, for a model that serves TRANSCRIPTION (SUP-1128). Null for every other model: a transcription is metered in seconds of speech, not tokens, so the two per-million figures say nothing about it and a zero here would read as "free" rather than "not this route".
+  """
+  audioPerSecond: String
+
   """Micro-USD per 1M completion tokens."""
   completionPer1m: String!
 
@@ -2021,6 +2041,7 @@ enum RouteCapability {
   CHAT
   COMPLETIONS
   EMBEDDINGS
+  TRANSCRIPTION
 }
 
 input SetAutoTopUpInput {

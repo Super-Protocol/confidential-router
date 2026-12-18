@@ -274,9 +274,20 @@ const ExternalModelSchema = z.object({
   name: z.string().min(1).max(255),
   upstreamModel: z.string().min(1).max(255),
   contextLength: z.number().int().min(0),
-  capabilities: z.array(z.enum(['chat', 'completions', 'embeddings'])),
+  capabilities: z.array(z.enum(['chat', 'completions', 'embeddings', 'transcription'])),
   promptPer1mMicros: micros,
   completionPer1mMicros: micros,
+  /**
+   * Micro-USD per second of audio (SUP-1128).
+   *
+   * Defaulted rather than optional, for the reason {@link EXPORT_SCHEMA_VERSION}
+   * gives: a redeploy exports from the *old* build and imports into the new one,
+   * so a bundle written before this field has to read as something, and `"0"` is
+   * what a model registered then costs on a route it does not serve. Without it in
+   * this schema the price an operator set would be silently dropped by the next
+   * rebuild — which is the failure the paragraph at the top of this file is about.
+   */
+  audioPerSecondMicros: micros.default('0'),
   enabled: z.boolean(),
 });
 
@@ -558,8 +569,13 @@ export function carriedUsageKey(workspaceId: string, month: string): string {
  * Through `Date` rather than by slicing the string: an ISO-8601 timestamp may
  * carry an offset, and `2026-10-01T00:30:00+02:00` is September in UTC — which
  * is the month every other total on these screens would put it in.
+ *
+ * Exported because the import has to undo this bucketing: a carried entry whose
+ * bucket this deployment already holds as per-request debits is the same money
+ * arriving twice, and `import-plan.ts` recognises it by composing the same key
+ * (SUP-796).
  */
-function monthOf(instant: string): string {
+export function monthOf(instant: string): string {
   return new Date(instant).toISOString().slice(0, 7);
 }
 

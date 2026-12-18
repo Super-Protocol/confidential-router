@@ -79,13 +79,30 @@ export function formatPricePer1m(micros: string): string {
   return formatUsd(micros, { maximumFractionDigits: 4 });
 }
 
+/**
+ * A transcription's price, per second of audio (SUP-1128).
+ *
+ * Six decimals rather than the four a per-1M token price gets: a second of
+ * speech costs a few hundred micro-USD, and four decimals would print the
+ * going rate as `$0.0001` for everything between $0.00005 and $0.00015.
+ */
+export function formatPricePerSecond(micros: string): string {
+  return formatUsd(micros, { maximumFractionDigits: 6 });
+}
+
 /** `0.984` → `98.4%`; a whole percentage loses its `.0`. */
 export function formatPercent(ratio: number): string {
   return new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 }).format(ratio);
 }
 
-/** Context windows are quoted in K/M of tokens, never as 128000. */
+/**
+ * Context windows are quoted in K/M of tokens, never as 128000 — and an em dash
+ * for a model that has none, which since SUP-1128 is a real case: a
+ * transcription-only model has no text window, and `0` in this cell would read
+ * as a window of zero tokens rather than as "not this kind of model".
+ */
 export function formatContextLength(tokens: number): string {
+  if (tokens <= 0) return '—';
   if (tokens >= 1_000_000) return `${trimZero(tokens / 1_000_000)}M`;
   if (tokens >= 1000) return `${trimZero(tokens / 1000)}K`;
   return String(tokens);

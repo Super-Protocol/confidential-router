@@ -1,12 +1,17 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigType } from '@nestjs/config';
 import { routerConfig } from '../../config.js';
-import { postToUpstream } from './upstream-fetch.js';
+import { postToUpstream, type RawUpstreamPayload } from './upstream-fetch.js';
 
 export interface UpstreamRequest {
   /** OpenAI path, forwarded verbatim: `/v1/chat/completions` and friends. */
   path: string;
   body: unknown;
+  /**
+   * Bytes forwarded verbatim in place of `body` — the transcription route's
+   * multipart upload (SUP-1128). The `content-type` below moves with it.
+   */
+  raw?: RawUpstreamPayload | null;
   /** Correlates the upstream's own logs with our `Generation` row. */
   generationId: string;
   stream: boolean;
@@ -56,6 +61,7 @@ export class LiteLlmClient {
       url,
       headers,
       body: request.body,
+      raw: request.raw ?? null,
       // `connectTimeout + readTimeout`, because the one deadline `fetch` allows
       // spans both phases: getting the connection, and the backend producing the
       // first byte to answer with — which for a non-streaming completion is the

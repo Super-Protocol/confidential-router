@@ -21,6 +21,40 @@ export interface UsageExtension {
   evidenceDigest: string | null;
 }
 
+/**
+ * The response formats `POST /v1/audio/transcriptions` serves (SUP-1128).
+ *
+ * The upstream is always asked for `verbose_json`, whatever the client chose:
+ * it is the only shape that carries the `duration` the per-second meter is
+ * built on. What the client asked for is honoured on the way back out, here.
+ *
+ * `srt` and `vtt` are deliberately absent. Subtitles cannot be reconstructed
+ * from a `verbose_json` the router asked for on its own behalf without inventing
+ * cue boundaries, so they are refused at admission with the reason named rather
+ * than served approximately — see `gateway-policy.service.ts`.
+ */
+export const TRANSCRIPTION_FORMATS = ['json', 'verbose_json', 'text'] as const;
+
+export type TranscriptionFormat = (typeof TRANSCRIPTION_FORMATS)[number];
+
+/** A shaped transcription: a JSON body, or the plain transcript for `text`. */
+export interface ShapedTranscription {
+  json: Record<string, unknown> | null;
+  text: string | null;
+}
+
+/**
+ * What a transcription's `usage` says: the identity half every route reports,
+ * plus the quantity this one is billed on.
+ *
+ * One object rather than a seconds argument beside the extension, because the
+ * two are one statement — `cost_micros` is `audio_seconds` priced, and a caller
+ * that could pass them apart could pass them inconsistently.
+ */
+export interface TranscriptionUsage extends UsageExtension {
+  audioSeconds: number;
+}
+
 export function readUsage(payload: unknown): UsageCounts | null {
   const usage = asRecord(asRecord(payload)?.usage);
   if (!usage) {
@@ -141,4 +175,56 @@ function isPresent(value: unknown): boolean {
 
 function asCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : null;
+}
+
+/**
+ * The transcript as the client asked for it, with the router's `usage` on it.
+ *
+ * Three shapes out of the one shape in. `verbose_json` is the upstream's own
+ * object, segments and all, with `usage` replaced; `json` is reduced to the
+ * `{ text }` OpenAI documents, because a client that asked for the small shape
+ * should not be handed the large one; `text` is the transcript alone, and has
+ * nowhere in its body to carry a digest — which is why the caller puts it in
+ * `X-Confidential-Router-Evidence-Digest` instead (`gateway.service.ts`).
+ *
+ * `usage` is the extension the chat route puts there, with `audio_seconds` in
+ * place of the token counts: the identity half — `cost_micros`, `endpoint`,
+ * `evidence_digest` — is deliberately spelled the same, because it is the same
+ * claim about the same endpoint and a client that already reads it on a
+ * completion should not need a second reader for a transcription.
+ */
+export function shapeTranscription(
+  payload: Record<string, unknown>,
+  format: TranscriptionFormat,
+  usage: TranscriptionUsage,
+): ShapedTranscription {
+  const text = typeof payload.text === 'string' ? payload.text : '';
+  if (format === 'text') {
+    return { json: null, text };
+  }
+  const body: Record<string, unknown> = format === 'verbose_json' ? payload : { text };
+  body.usage = {
+    audio_seconds: usage.audioSeconds,
+    cost_micros: usage.costMicros,
+    endpoint: usage.endpoint,
+    evidence_digest: usage.evidenceDigest,
+  };
+  return { json: body, text: null };
+}
+
+/**
+ * The duration the upstream reported, in seconds — or null when it reported
+ * none this router would bill on.
+ *
+ * A `verbose_json` body names it as `duration`; the defensiveness is because an
+ * external endpoint is somebody else's model server, and a negative, infinite or
+ * string duration is a figure the meter must not take. `null` sends the caller to
+ * the container-header fallback rather than billing zero.
+ */
+export function upstreamAudioSeconds(payload: unknown): number | null {
+  const duration = asRecord(payload)?.duration;
+  if (typeof duration !== 'number' || !Number.isFinite(duration) || duration <= 0) {
+    return null;
+  }
+  return Number(duration.toFixed(3));
 }

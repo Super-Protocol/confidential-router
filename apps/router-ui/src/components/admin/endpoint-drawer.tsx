@@ -10,7 +10,7 @@ import {
 } from '@confidential-router/ui/components/sheet';
 import type * as React from 'react';
 import type { ExternalEndpointFieldsFragment } from '../../generated/graphql';
-import { formatContextLength, formatPricePer1m, formatTimestamp } from '../../lib/format';
+import { formatContextLength, formatPricePer1m, formatPricePerSecond, formatTimestamp } from '../../lib/format';
 import { fingerprintHex } from '../chat/attestation/hex';
 import { DigestValue } from '../evidence/digest-value';
 import { measurementSourceLabel, statusPresentation } from './endpoint-status';
@@ -142,9 +142,20 @@ export function EndpointDrawer({ endpoint, onOpenChange, isAdmin }: EndpointDraw
                     </p>
                   ) : null}
                   <p className="mt-1 text-muted-foreground text-xs">
-                    {formatContextLength(model.contextLength)} context · in{' '}
-                    {formatPricePer1m(model.pricing.promptPer1m)} · out{' '}
-                    {formatPricePer1m(model.pricing.completionPer1m)}
+                    {/*
+                      A speech model is metered per second and has no context
+                      window, so it gets the one figure that describes it rather
+                      than three that do not (SUP-1128).
+                    */}
+                    {model.pricing.audioPerSecond ? (
+                      <>speech-to-text · {formatPricePerSecond(model.pricing.audioPerSecond)} / second of audio</>
+                    ) : (
+                      <>
+                        {formatContextLength(model.contextLength)} context · in{' '}
+                        {formatPricePer1m(model.pricing.promptPer1m)} · out{' '}
+                        {formatPricePer1m(model.pricing.completionPer1m)}
+                      </>
+                    )}
                   </p>
                 </li>
               ))}

@@ -179,7 +179,13 @@ const ModelSchema = z.strictObject({
   name: z.string().min(1),
   litellmModel: z.string().min(1),
   endpoint: name,
-  contextLength: integerish().pipe(z.number().int().positive()),
+  /**
+   * Zero is accepted since SUP-1128: a `transcription`-only model has no text
+   * window, and `GET /v1/models` reports its `context_length` as `null` rather
+   * than as whatever integer the config had to invent. Still required, so a chat
+   * model cannot omit the figure its callers size prompts against.
+   */
+  contextLength: integerish().pipe(z.number().int().nonnegative()),
   /**
    * Which OpenAI routes the *backend* serves for this model, which is not the
    * same list `/v1/models` reports: that one is derived, and includes the
@@ -192,10 +198,18 @@ const ModelSchema = z.strictObject({
    * rather than a translation, which is what keeps `suffix` infilling working.
    * Dropping it costs infilling and nothing else.
    */
-  capabilities: z.array(z.enum(['chat', 'completions', 'embeddings'])).prefault(['chat', 'completions']),
+  capabilities: z
+    .array(z.enum(['chat', 'completions', 'embeddings', 'transcription']))
+    .prefault(['chat', 'completions']),
   pricing: z.strictObject({
     promptPer1mMicros: integerish().pipe(z.number().int().nonnegative()),
     completionPer1mMicros: integerish().pipe(z.number().int().nonnegative()),
+    /**
+     * Micro-USD per second of audio, for a model that declares `transcription`
+     * (SUP-1128). Defaulted to zero so every existing config still validates —
+     * and zero is what a model that serves no audio route costs on one.
+     */
+    audioPerSecondMicros: integerish().pipe(z.number().int().nonnegative()).prefault(0),
   }),
   enabled: booleanish().prefault(true),
 });

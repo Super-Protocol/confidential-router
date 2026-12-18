@@ -314,13 +314,22 @@ test.describe('the admin section', () => {
      * Denis's screenshot was labels touching their inputs. Measured rather than
      * pixel-diffed, so the check holds across font rasterisers; the screenshot
      * is attached for a human to look at.
+     *
+     * Two kinds of control are exempt, and for one reason: a checkbox and a
+     * switch are labelled *beside* themselves, which is the convention everyone
+     * reads them by — stacking a label above a toggle is the unusual layout, not
+     * the correct one. The exemption is by what the control is rather than by
+     * name, so a field added later is checked by default. A Radix switch is a
+     * `<button role="switch">` and carried no `type`, so it fell into the text
+     * input case and measured a negative gap (SUP-1128).
      */
     async function expectLabelsClearOfInputs(page: Page) {
       const dialog = page.getByRole('dialog');
       const gaps = await dialog.locator('label[for]').evaluateAll((labels) =>
         labels.flatMap((label) => {
           const control = document.getElementById(label.getAttribute('for') ?? '');
-          if (!control || control.getAttribute('type') === 'checkbox') return [];
+          if (!control) return [];
+          if (control.getAttribute('type') === 'checkbox' || control.getAttribute('role') === 'switch') return [];
           const above = label.getBoundingClientRect();
           const below = control.getBoundingClientRect();
           return [{ field: label.getAttribute('for'), gap: Math.round(below.top - above.bottom) }];

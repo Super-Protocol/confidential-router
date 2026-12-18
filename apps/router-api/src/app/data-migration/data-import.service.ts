@@ -209,7 +209,12 @@ export class DataImportService {
         },
       }),
       repository(WorkspaceMember).find({ select: { workspaceId: true, userId: true, role: true } }),
-      repository(CreditTransaction).find({ select: { id: true, idempotencyKey: true } }),
+      // `workspaceId` / `kind` / `createdAt` beside the two collision keys: a
+      // carried usage entry collides on neither, and is matched against the
+      // per-request debits it collapses — a workspace and a month (SUP-796).
+      repository(CreditTransaction).find({
+        select: { id: true, idempotencyKey: true, workspaceId: true, kind: true, createdAt: true },
+      }),
       repository(InviteCode).find({
         select: {
           id: true,
@@ -253,6 +258,7 @@ export class DataImportService {
           capabilities: true,
           promptPer1mMicros: true,
           completionPer1mMicros: true,
+          audioPerSecondMicros: true,
         },
       }),
       repository(TrustedMeasurement).find({ select: { id: true, measurement: true } }),
@@ -273,7 +279,13 @@ export class DataImportService {
         firstRequestAt: isoOrNull(row.firstRequestAt),
       })),
       members,
-      ledger,
+      ledger: ledger.map((row) => ({
+        id: row.id,
+        idempotencyKey: row.idempotencyKey,
+        workspaceId: row.workspaceId,
+        kind: row.kind,
+        createdAt: row.createdAt.toISOString(),
+      })),
       inviteCodes: inviteCodes.map((row) => ({
         id: row.id,
         code: row.code,
@@ -317,6 +329,7 @@ export class DataImportService {
         capabilities: row.capabilities,
         promptPer1mMicros: microsOf(row.promptPer1mMicros),
         completionPer1mMicros: microsOf(row.completionPer1mMicros),
+        audioPerSecondMicros: microsOf(row.audioPerSecondMicros),
       })),
       trustedMeasurements: measurements,
       priorImports: priorImports.map((row) => ({
@@ -472,6 +485,7 @@ export class DataImportService {
         capabilities: model.capabilities,
         promptPer1mMicros: numberOf(model.promptPer1mMicros),
         completionPer1mMicros: numberOf(model.completionPer1mMicros),
+        audioPerSecondMicros: numberOf(model.audioPerSecondMicros),
         enabled: model.enabled,
         updatedAt: now,
       })),
@@ -584,6 +598,7 @@ export class DataImportService {
           capabilities: changes.capabilities,
           promptPer1mMicros: numberOf(changes.promptPer1mMicros),
           completionPer1mMicros: numberOf(changes.completionPer1mMicros),
+          audioPerSecondMicros: numberOf(changes.audioPerSecondMicros),
           updatedAt: now,
         },
       );

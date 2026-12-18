@@ -128,10 +128,35 @@ const CONNECTION_ERROR_CODES = new Set([
   'UND_ERR_SOCKET',
 ]);
 
+/**
+ * Bytes forwarded to the upstream exactly as the client sent them, with the
+ * content type that describes them — the multipart upload of
+ * `POST /v1/audio/transcriptions` (SUP-1128).
+ *
+ * The alternative to {@link UpstreamCall.body}, never a companion to it. A
+ * `JSON.stringify` of an audio upload would corrupt it and double its cost in
+ * memory, which is why the raw form exists at all; the `content-type` travels
+ * with the bytes because the boundary inside it is the only thing that makes
+ * them parseable one hop on.
+ */
+export interface RawUpstreamPayload {
+  contentType: string;
+  bytes: Buffer;
+}
+
 export interface UpstreamCall {
   url: string;
   headers: Record<string, string>;
+  /** The JSON body. Ignored — and unset by every caller — when {@link raw} is given. */
   body: unknown;
+  /**
+   * Bytes to forward verbatim instead of serialising {@link body}.
+   *
+   * Set by the transcription route alone. Everything else about the call is
+   * unchanged: the same retry rules, the same deadline, the same abort signal —
+   * which is the property that keeps one POST in this file rather than two.
+   */
+  raw?: RawUpstreamPayload | null;
   /**
    * Longest to wait for the upstream's **response headers** — the only thing a
    * deadline around `fetch` can actually bound.
@@ -181,7 +206,11 @@ export interface UpstreamCall {
 }
 
 export async function postToUpstream(call: UpstreamCall): Promise<Response> {
-  const payload = JSON.stringify(call.body);
+  // Serialised once, outside the retry loop, whichever form it takes: a retry
+  // must send the same bytes, and re-encoding them per attempt would be a second
+  // chance to send something different.
+  const payload: Buffer | string = call.raw ? call.raw.bytes : JSON.stringify(call.body);
+  const headers = call.raw ? { ...call.headers, 'content-type': call.raw.contentType } : call.headers;
   const startedAt = Date.now();
 
   let lastError: unknown;
@@ -215,7 +244,7 @@ export async function postToUpstream(call: UpstreamCall): Promise<Response> {
       const attemptStartedAt = Date.now();
       const response = await fetch(call.url, {
         method: 'POST',
-        headers: call.headers,
+        headers,
         body: payload,
         signal: AbortSignal.any([call.signal, deadline.signal]),
       });

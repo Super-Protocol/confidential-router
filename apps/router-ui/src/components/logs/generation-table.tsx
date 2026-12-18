@@ -9,7 +9,7 @@ import {
 } from '@confidential-router/ui/components/table';
 import type { GenerationStatus } from '../../generated/graphql';
 import { formatUsdMetered } from '../../lib/format';
-import { formatExact, formatMs, formatTokensPerSecond } from '../../lib/metrics';
+import { formatAudioSeconds, formatExact, formatMs, formatTokensPerSecond } from '../../lib/metrics';
 import { STATUS_LABELS } from './filters';
 
 export interface GenerationRow {
@@ -19,6 +19,8 @@ export interface GenerationRow {
   apiKeyName: string | null;
   promptTokens: number;
   completionTokens: number;
+  /** Seconds of audio, for a transcription; `0` on every token-metered route. */
+  audioSeconds: number;
   costMicros: string;
   latencyMs: number;
   timeToFirstTokenMs: number | null;
@@ -69,6 +71,13 @@ export function GenerationTable({ rows }: GenerationTableProps) {
           <TableHead>Time</TableHead>
           <TableHead>Model</TableHead>
           <TableHead>API key</TableHead>
+          {/*
+            "Input" carries whichever quantity the row was billed on: tokens for
+            a completion, seconds of audio for a transcription, which has no
+            tokens to count (SUP-1128). One column rather than two, because a
+            per-route column would be empty on every row of the other kind — and
+            the unit is on the value, so a reader never has to guess which it is.
+          */}
           <TableHead className="text-right">Input</TableHead>
           <TableHead className="text-right">Output</TableHead>
           <TableHead className="text-right">Cost</TableHead>
@@ -87,8 +96,14 @@ export function GenerationTable({ rows }: GenerationTableProps) {
             <TableCell className="max-w-[10rem] truncate text-muted-foreground">
               {row.apiKeyName ?? 'deleted key'}
             </TableCell>
-            <TableCell className="text-right font-mono">{formatExact(row.promptTokens)}</TableCell>
-            <TableCell className="text-right font-mono">{formatExact(row.completionTokens)}</TableCell>
+            <TableCell className="text-right font-mono">
+              {row.audioSeconds > 0 ? formatAudioSeconds(row.audioSeconds) : formatExact(row.promptTokens)}
+            </TableCell>
+            <TableCell className="text-right font-mono">
+              {/* A transcription produces no completion tokens; an em dash says
+                  "not this unit" where a `0` would read as "none produced". */}
+              {row.audioSeconds > 0 ? '—' : formatExact(row.completionTokens)}
+            </TableCell>
             <TableCell className="text-right font-mono">{formatUsdMetered(row.costMicros)}</TableCell>
             <TableCell className="text-right font-mono">{formatTokensPerSecond(row.tokensPerSecond)}</TableCell>
             <TableCell className="text-right font-mono">{formatMs(row.timeToFirstTokenMs)}</TableCell>

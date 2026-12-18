@@ -7,7 +7,7 @@ import type { ExternalRoute, RoutedModel } from './gateway.types.js';
 import { OpenAiApiError, openAiErrors } from './openai-error.js';
 import type { StreamFailure } from './stream-relay.js';
 import { describeUpstreamError, readUpstreamError, upstreamFailureOf } from './upstream-failure.js';
-import { postToUpstream } from './upstream-fetch.js';
+import { postToUpstream, type RawUpstreamPayload } from './upstream-fetch.js';
 
 export interface ExternalUpstreamRequest {
   /** The model being served; its endpoint id is the envelope's AAD context. */
@@ -15,6 +15,11 @@ export interface ExternalUpstreamRequest {
   /** OpenAI path, forwarded verbatim: `/v1/chat/completions` and friends. */
   path: string;
   body: unknown;
+  /**
+   * Bytes forwarded verbatim in place of `body` — the transcription route's
+   * multipart upload (SUP-1128), content type and boundary included.
+   */
+  raw?: RawUpstreamPayload | null;
   stream: boolean;
   /** Aborted when the client hangs up or the read goes idle. */
   signal: AbortSignal;
@@ -74,6 +79,7 @@ export class ExternalUpstreamClient {
       url,
       headers,
       body: request.body,
+      raw: request.raw ?? null,
       // `connectTimeout + readTimeout`: one deadline has to cover both the
       // sidecar accepting on loopback and the upstream in the other cloud
       // producing something to answer with — which for a non-streaming completion

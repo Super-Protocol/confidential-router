@@ -1,5 +1,5 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne, PrimaryColumn, type Relation } from 'typeorm';
-import { bigIntColumn, idColumn, timestampColumn } from '../columns.js';
+import { bigIntColumn, bigIntZeroColumn, idColumn, timestampColumn } from '../columns.js';
 import { ApiKey } from './api-key.entity.js';
 import { EvidenceSnapshot } from './evidence-snapshot.entity.js';
 import { Model } from './model.entity.js';
@@ -152,6 +152,26 @@ export class Generation {
   @Column({ type: 'int', default: 0 })
   completionTokens!: number;
 
+  /**
+   * Seconds of audio a transcription was billed for, zero on every other route
+   * (SUP-1128).
+   *
+   * The quantity beside `promptTokens` / `completionTokens`, and a `real` rather
+   * than an integer because the measurement is: the upstream reports a duration
+   * to the millisecond, and rounding it up here would bill a 3.2-second clip as
+   * four seconds *and* report four on a screen that is supposed to show what was
+   * transcribed. The rounding that does happen is one `Math.ceil` over the whole
+   * price in `pricing.ts`, which is where the only rounding decision belongs.
+   *
+   * Where it comes from — the upstream's own `verbose_json.duration`, or a
+   * container-header read of the upload when it gave none — is not recorded, the
+   * same way an estimated token count is not: both are the router's best figure
+   * for a request the backend did not itemise, and a column saying so would be a
+   * second thing to keep true.
+   */
+  @Column({ type: 'real', default: 0 })
+  audioSeconds!: number;
+
   @Column(bigIntColumn({ default: 0 }))
   costMicros!: number;
 
@@ -161,6 +181,10 @@ export class Generation {
 
   @Column(bigIntColumn())
   completionPer1mMicros!: number;
+
+  /** Frozen with the other two: micro-USD per second of audio (SUP-1128). */
+  @Column(bigIntZeroColumn())
+  audioPerSecondMicros!: number;
 
   @Column({ type: 'boolean', default: false })
   streamed!: boolean;

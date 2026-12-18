@@ -22,6 +22,7 @@ gatekeeper — same paths, same bodies; the gatekeeper is a transparent forward 
 | `GET /v1/models/{id}` | required | single model |
 | `POST /v1/completions` | required | legacy text completions, same streaming rules. Served for **every** model with a chat route — forwarded when the backend serves it, translated otherwise |
 | `POST /v1/embeddings` | optional | only if the model's `capabilities` include `embeddings` |
+| `POST /v1/audio/transcriptions` | optional | only if the model's `capabilities` include `transcription`. **`multipart/form-data`**, synchronous only — no streaming, and `POST /v1/audio/translations` is not served |
 | `GET /v1/generation?id=` | required | metering record of one generation (OpenRouter-style) |
 | `GET /v1/evidence` | required | raw passthrough of **this deployment's** latest published bundle; no key |
 | `GET /v1/evidence/{endpoint}` | required | the same, for a named endpoint — or for a registered external upstream; no key |
@@ -253,6 +254,81 @@ path this table calls required. Continue prompts `/v1/completions` for its *appl
 roles, so the refusal surfaced as `Failed to edit <file>`, a retry of the same edit, and eventually a
 dead session (SUP-447, SUP-448).
 
+### `POST /v1/audio/transcriptions`
+
+Speech to text, OpenAI-compatible and **synchronous** (SUP-1128). The one path under `/v1` whose request
+body is not JSON: `multipart/form-data`, parsed under its own 25 MiB ceiling, with the audio part
+forwarded to the upstream as the bytes the client sent.
+
+Request: the OpenAI form. `file` (required) and `model` (required); `language`, `prompt`, `temperature`
+and `timestamp_granularities[]` are forwarded unchanged, as are fields this router has never heard of.
+`response_format` is honoured for `json` (default), `verbose_json` and `text`; **`srt` and `vtt` are
+refused** with `400 unsupported_parameter`, because the router asks every upstream for `verbose_json` —
+that is the only shape carrying the `duration` the per-second meter is built on — and subtitles cannot be
+rebuilt from it without inventing cue boundaries.
+
+**`stream` is refused, not ignored**: a truthy field — and any value this router cannot read as false —
+is `400 unsupported_parameter` on `stream`, before anything is forwarded and with no generation row. An
+absent field and an explicit false are served, because a false is a client asking for exactly what this
+route does. Refused rather than dropped because the upstreams this route exists for honour the field: a
+speaches-style server answers `text/event-stream` for it, and a stream read as one body comes back to the
+caller as a `502` about a request that was valid by both contracts. Synchronous only is the decision for
+v1 (SUP-1126), and a 400 naming the field is how a client learns it.
+
+Only two fields are rewritten on the way out: `model` becomes the name the upstream knows it by, and
+`response_format` becomes `verbose_json`. The file part is byte-identical to the one that arrived.
+
+```console
+$ curl https://<router>/v1/audio/transcriptions \
+    -H 'Authorization: Bearer sk-tee-v1-…' \
+    -F file=@sample.wav \
+    -F model=openai/whisper-large-v3-turbo:snp
+```
+
+```json
+{
+  "text": "Hello there, this is a test recording.",
+  "usage": {
+    "audio_seconds": 3.52,
+    "cost_micros": 352,
+    "endpoint": "whisper-cloud",
+    "evidence_digest": "sha256/6b1f…9c04"
+  }
+}
+```
+
+`usage` carries the same identity half as a completion's — `cost_micros`, `endpoint`, `evidence_digest`,
+with the same meanings — and `audio_seconds` in place of the token counts, because a transcription has no
+tokens to count. `verbose_json` is the upstream's own object (`task`, `language`, `duration`, `segments`)
+with that same `usage` attached; `json` is reduced to `{ text, usage }`.
+
+`response_format=text` answers `text/plain` with the transcript alone, so the digest has nowhere in the
+body to go: it is sent as **`X-Confidential-Router-Evidence-Digest`** instead. That header is set on all
+three formats rather than only on `text`, so a client that reads it does not have to know which shape it
+asked for — the trust claim is the same claim either way. `X-Confidential-Router-Endpoint` and
+`X-Confidential-Router-Generation-Id` are as on every other route.
+
+**Limits.** The upload ceiling is **25 MiB**, its own and not `server.maxInferenceRequestBytes`; over it
+the answer is `413 request_too_large` naming the ceiling, with no generation row. A body that is not
+`multipart/form-data`, or whose parts this router cannot read, is `400 invalid_multipart`; so is a form
+with more than 64 parts. A form with no `file` part is `400 missing_field` with `param: "file"`, refused
+here rather than forwarded — nothing is sent upstream and no generation row is written.
+
+**Metering.** Seconds of audio, not tokens: `audio_seconds × pricing.audio_per_second_micros`, rounded up
+once to the next micro-USD (see **Metering** below). The seconds are the upstream's own
+`verbose_json.duration` whenever it reports one. When it does not, the router reads the duration out of
+the uploaded file's **container header** — WAV, MP3, OGG/Opus, FLAC and MP4/M4A, header fields only, never
+a decode — and bills that; an upload it cannot read a duration out of is billed at zero. The fallback
+figure is the router's best effort rather than a receipt from the model, exactly as an estimated token
+count is, and is not marked on the row.
+
+The fallback is bounded by the upload's own size: a header duration implying less than 2 kbit/s of audio
+is refused and the request is billed at zero. The header fields it reads — FLAC's sample count, Ogg's
+granule position, MP3's frame count — are chosen by whoever posted the file, so without that bound a
+one-kilobyte upload could declare nine hours and be invoiced for them. The bound is far below any real
+encoding, so an honest file is never refused; what it can cost is a transcription of near-silence being
+metered at zero, which is the safe direction.
+
 ### `GET /v1/models`
 
 ```json
@@ -277,11 +353,16 @@ will accept, which is wider:
 | `chat` | `POST /v1/chat/completions` is accepted |
 | `completions` | `POST /v1/completions` is accepted — forwarded or translated, see above |
 | `embeddings` | `POST /v1/embeddings` is accepted |
+| `transcription` | `POST /v1/audio/transcriptions` is accepted. Never brings `streaming` or `completions` with it: the route is synchronous — it *refuses* `stream` rather than ignoring it — and there is no prompt to wrap |
 | `tools` | `tools` / `tool_choice` are forwarded untouched and `tool_calls` deltas relayed untouched. A statement about this surface, not a promise that the model chooses tools well |
-| `streaming` | `stream: true` is honoured. Absent for an embeddings-only model, which answers one JSON body whatever was asked for — that route *ignores* `stream: true` rather than refusing it, so the value states what is honoured rather than what is accepted |
+| `streaming` | `stream: true` is honoured. Absent for the two routes that answer one body, which say so differently: embeddings *ignores* `stream: true`, a transcription *refuses* it. So the value states what is honoured rather than what is accepted |
 
-So `chat` alone is reported as `["chat", "completions", "tools", "streaming"]`, and an embeddings-only
-model as `["embeddings"]` — no streaming, which that route never does. The admission gate and this list read
+So `chat` alone is reported as `["chat", "completions", "tools", "streaming"]`, an embeddings-only
+model as `["embeddings"]` — no streaming, which that route never does — and a transcription-only model as
+`["transcription"]`. A model whose only route is `transcription` has no text window, so its
+`context_length` is **`null`** rather than a figure, and `pricing.audio_per_second_micros` is present
+beside the two per-million fields; on a model that serves no audio route the audio field is **absent**
+rather than zero, for the same reason `endpoint.tee` is omitted rather than blank. The admission gate and this list read
 the same function, so a route is accepted **exactly** when it is listed; `test/v1-completions.e2e.spec.ts`
 asserts that over HTTP for every declarable shape. The declared list stays visible to operators as
 `ExternalEndpointModel.capabilities` / `RouteCapability` in the console schema.
@@ -565,7 +646,7 @@ OpenAI shape, always JSON, always `Content-Type: application/json`:
 
 | HTTP | `type` | `code` |
 | --- | --- | --- |
-| 400 | `invalid_request_error` | `invalid_json`, `missing_field`, `unsupported_parameter`, `context_length_exceeded` |
+| 400 | `invalid_request_error` | `invalid_json`, `invalid_multipart`, `missing_field`, `unsupported_parameter`, `context_length_exceeded` |
 | the upstream's own 4xx (`400`, `422`, …) | `invalid_request_error` | `upstream_invalid_request` — see below |
 | 401 | `authentication_error` | `invalid_api_key`, `api_key_placeholder`, `api_key_revoked`, `api_key_expired` |
 | 402 | `insufficient_credits` | `insufficient_credits`, `key_spend_limit_reached` |
@@ -582,7 +663,13 @@ OpenAI shape, always JSON, always `Content-Type: application/json`:
 the 1 MiB the console surfaces keep: a prompt that fills the `context_length` a model advertises is
 megabytes of JSON, and a client that trusts the advertised figure has to be able to spend it. Over the
 ceiling the answer is `413 request_too_large`, and its message names the ceiling — the only way a client
-learns a deployment's value.
+learns a deployment's value. `POST /v1/audio/transcriptions` has a ceiling of its own, a fixed **25 MiB**,
+because what it carries is a file rather than a prompt sized against a context window.
+
+`invalid_multipart` is the transcription route's own 400 and the one body shape under `/v1` that is not
+JSON: a form with no boundary, a body that ends inside a part, more than 64 parts. Its own code rather
+than `invalid_json`, because the two name different mistakes and only one of them is fixable by looking
+at the JSON.
 
 `upstream_invalid_request` is the one 4xx the router does not decide itself: the upstream read the
 request, called it invalid, and said why. **It is the only code whose HTTP status is not fixed by this
@@ -693,8 +780,16 @@ Every accepted request creates a `Generation` (see `data-model.md`), in two writ
    debit is written.
 
 Debit = `prompt_tokens × pricing.prompt_per_1m_micros / 1e6 + completion_tokens ×
-pricing.completion_per_1m_micros / 1e6`, rounded up to 1 micro-USD, written as one `CreditTransaction`
-(`kind: usage`, `reference: generationId`). Only the second write bills; a `pending` row is never charged.
+pricing.completion_per_1m_micros / 1e6 + audio_seconds × pricing.audio_per_second_micros`, rounded up to
+1 micro-USD, written as one `CreditTransaction` (`kind: usage`, `reference: generationId`). Only the
+second write bills; a `pending` row is never charged.
+
+The audio term is the transcription route's, and it is the one quantity not priced per million: a
+transcription has no tokens, and mapping minutes into them would put a figure in the ledger and on the
+Logs screen that nothing counted. The seconds are a measurement and are stored as one —
+`generations.audioSeconds`, to the millisecond — so the rounding happens once, over the whole price, and a
+3.2-second clip is never billed as four seconds *and* reported as four. The frozen price rides the row as
+`audioPerSecondMicros`, beside the two per-million ones.
 
 A request refused *before* admission — bad key, no credit, unknown model, rate limit, a body over the
 ceiling — creates no row at all. The client was told synchronously and nothing was forwarded.
@@ -714,7 +809,8 @@ so cannot be metered by it; that gap is an infrastructure one and lives with SUP
 ## Router ↔ LiteLLM
 
 `router.yaml → backends.litellm.{baseUrl, apiKey}`; the router forwards `/v1/chat/completions`,
-`/v1/completions`, `/v1/embeddings` to LiteLLM with `model` rewritten to `models[].litellmModel`, adds
+`/v1/completions`, `/v1/embeddings` and `/v1/audio/transcriptions` to LiteLLM with `model` rewritten to
+`models[].litellmModel`, adds
 `Authorization: Bearer <litellm key>` and `x-litellm-metadata` with the generation id; timeouts
 `backends.litellm.{connectTimeout, readTimeout}`, whose sum bounds the wait for the response headers —
 for a non-streaming completion that is the whole generation, so it has to be the generous figure rather
@@ -729,11 +825,16 @@ admission that is told about the translation.
 ## Router ↔ an external endpoint
 
 The other forward target, for a model in someone else's deployment (ADR-008 §4). The router posts the
-same three routes to `http://127.0.0.1:<listenPort>` — the egress sidecar's loopback listener for that
+same four routes to `http://127.0.0.1:<listenPort>` — the egress sidecar's loopback listener for that
 endpoint, recorded on its `external_endpoints` row — with `model` rewritten to the registered upstream
 name and `Authorization: Bearer <upstream API key>` **injected by router-api** from the sealed envelope;
 the sidecar passes that header through untouched and holds no credential of its own. Timeouts
 `externalEndpoints.{connectTimeout, readTimeout}`.
+
+`POST /v1/audio/transcriptions` is the one that does not carry `content-type: application/json`: the
+client's own `multipart/form-data` content type travels with it, boundary included, and the body is the
+re-emitted form rather than a serialised object — the file part byte-identical to the one that arrived.
+The sidecar parses neither (`pkg/proxy/handler.go` proxies bytes), so nothing about the egress changes.
 
 No `x-litellm-metadata` and no generation id go out: LiteLLM gets one because its logs are inside this
 cluster space, and another operator's are not. The sidecar dials the upstream over TLS verified against

@@ -1,9 +1,17 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne, PrimaryColumn, type Relation } from 'typeorm';
-import { bigIntColumn, idColumn, jsonColumn, timestampColumn } from '../columns.js';
+import { bigIntColumn, bigIntZeroColumn, idColumn, jsonColumn, timestampColumn } from '../columns.js';
 import { Endpoint } from './endpoint.entity.js';
 import { ExternalEndpoint } from './external-endpoint.entity.js';
 
-export type ModelCapability = 'chat' | 'completions' | 'embeddings';
+/**
+ * A route the *upstream* serves itself, as an operator declares it.
+ *
+ * `transcription` is the odd one and is priced by a different column:
+ * `POST /v1/audio/transcriptions` is billed per second of audio, not per token
+ * (SUP-1128), so a row that declares it carries {@link Model.audioPerSecondMicros}
+ * and nothing useful in the two per-million ones.
+ */
+export type ModelCapability = 'chat' | 'completions' | 'embeddings' | 'transcription';
 
 /**
  * Where a catalogue row comes from, and therefore who may edit it.
@@ -74,6 +82,21 @@ export class Model {
 
   @Column(bigIntColumn())
   completionPer1mMicros!: number;
+
+  /**
+   * Micro-USD per **second** of audio, for a model that declares
+   * `transcription` (SUP-1128).
+   *
+   * Defaulted to zero rather than nullable: every row written before the audio
+   * route existed serves no audio route, and zero is what that model costs on it
+   * — there is no third state to represent. A per-second column beside the two
+   * per-million ones rather than a reuse of them, because the units are not
+   * convertible: a minute of speech is not a number of tokens, and pricing it as
+   * one would put a figure in the ledger and on the Logs screen that nothing
+   * measured.
+   */
+  @Column(bigIntZeroColumn())
+  audioPerSecondMicros!: number;
 
   @Column({ type: 'boolean', default: true })
   enabled!: boolean;

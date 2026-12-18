@@ -33,6 +33,8 @@ export interface AdmittedGeneration {
   evidenceDigest: string | null;
   promptPer1mMicros: number;
   completionPer1mMicros: number;
+  /** Micro-USD per second of audio, frozen with the other two (SUP-1128). */
+  audioPerSecondMicros: number;
   streamed: boolean;
   requestId: string | null;
   clientIpHash: string | null;
@@ -51,6 +53,8 @@ export interface AdmittedGeneration {
 export interface GenerationOutcomeRecord {
   promptTokens: number;
   completionTokens: number;
+  /** Seconds of audio transcribed; zero on every token-metered route (SUP-1128). */
+  audioSeconds: number;
   costMicros: number;
   status: GenerationStatus;
   errorCode: string | null;
@@ -105,6 +109,7 @@ export class MeteringService {
         ...admitted,
         promptTokens: 0,
         completionTokens: 0,
+        audioSeconds: 0,
         costMicros: 0,
         status: 'pending',
         errorCode: null,
@@ -251,6 +256,7 @@ function outcomeOf(record: MeteringRecord): GenerationOutcomeRecord {
   return {
     promptTokens: record.promptTokens,
     completionTokens: record.completionTokens,
+    audioSeconds: record.audioSeconds,
     costMicros: record.costMicros,
     status: record.status,
     errorCode: record.errorCode,

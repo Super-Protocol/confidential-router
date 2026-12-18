@@ -366,4 +366,38 @@ describe('postToUpstream', () => {
 
     expect(response.status).toBe(200);
   });
+
+  /**
+   * The raw-body variant (SUP-1128), and the property that matters about it: a
+   * retry sends the **same bytes**, because the payload is built once outside the
+   * loop. Re-encoding per attempt would be a second chance to send something
+   * different to an upstream that may already have taken the first.
+   */
+  it('forwards raw bytes with the caller’s content type, identically on a retry', async () => {
+    const seen: { contentType?: string; body: string }[] = [];
+    const url = await serving((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        seen.push({ contentType: request.headers['content-type'], body: Buffer.concat(chunks).toString('utf8') });
+        if (seen.length === 1) {
+          response.writeHead(502, { 'content-type': 'text/html' });
+          response.end('<html>502</html>');
+          return;
+        }
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end('{"ok":true}');
+      });
+    });
+
+    const response = await call(url, {
+      body: null,
+      raw: { contentType: 'multipart/form-data; boundary=zz', bytes: Buffer.from('--zz\r\n\r\naudio\r\n--zz--\r\n') },
+    });
+
+    expect(response.status).toBe(200);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toEqual(seen[1]);
+    expect(seen[0].contentType).toBe('multipart/form-data; boundary=zz');
+  });
 });

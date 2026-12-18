@@ -60,6 +60,11 @@ function rowOf(model: DiscoveredModel, preselect: boolean): PickerRow {
       // The admin still sees and confirms it; it is this router's price now.
       promptPer1m: model.promptPer1mMicros ? microsToUsdInput(model.promptPer1mMicros) : '',
       completionPer1m: model.completionPer1mMicros ? microsToUsdInput(model.completionPer1mMicros) : '',
+      // Off by default: `GET /v1/models` on an upstream does not say which of
+      // its models is a speech one, so this is the admin's declaration to make
+      // (SUP-1128).
+      transcription: false,
+      audioPerSecond: '',
     },
   };
 }
@@ -73,6 +78,9 @@ function existingInput(model: ExistingModel): ExternalModelInput {
     capabilities: model.capabilities,
     promptPer1mMicros: model.pricing.promptPer1m,
     completionPer1mMicros: model.pricing.completionPer1m,
+    // Re-sent as it stands: this row is a model already registered here, and the
+    // picker is adding others beside it rather than re-pricing it (SUP-1128).
+    audioPerSecondMicros: model.pricing.audioPerSecond ?? '0',
   };
 }
 

@@ -70,6 +70,7 @@ export const EXTERNAL_ENDPOINT_FIELDS = graphql(`
       pricing {
         promptPer1m
         completionPer1m
+        audioPerSecond
       }
     }
     latestEvidence {
@@ -152,6 +153,7 @@ export const EXTERNAL_ENDPOINT_VERDICT_QUERY = graphql(`
         pricing {
           promptPer1m
           completionPer1m
+          audioPerSecond
         }
       }
     }

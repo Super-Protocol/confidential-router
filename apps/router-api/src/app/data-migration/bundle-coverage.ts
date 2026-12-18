@@ -64,7 +64,10 @@ export const BUNDLE_COVERAGE: Record<string, BundleCoverage> = {
   },
   Model: {
     section: 'externalEndpoints',
-    note: 'Nested under each endpoint, and only `origin: external`: the config-born rows are reconciled from router.yaml at boot.',
+    note:
+      'Nested under each endpoint, and only `origin: external`: the config-born rows are reconciled from ' +
+      'router.yaml at boot. Every price travels, the per-second `audioPerSecondMicros` included (SUP-1128) — a ' +
+      'price column the bundle omits is one the next rebuild silently resets to zero.',
   },
   TrustedMeasurement: { section: 'trustedMeasurements' },
 
@@ -89,7 +92,9 @@ export const BUNDLE_COVERAGE: Record<string, BundleCoverage> = {
       'Metering rows, the one table that grows without bound. Also the one table that *cannot* travel: `modelId` is ' +
       'NOT NULL against `models`, which each deployment projects from its own `router.yaml` and no bundle carries. ' +
       'The spend they caused survives as a monthly carried `usage` entry rather than as the per-request debits that ' +
-      'named them (SUP-446), so balances are exact — per-request history is not, and Activity starts empty.',
+      'named them (SUP-446), so balances are exact — per-request history is not, and Activity starts empty. ' +
+      'That covers every quantity on the row and not only the token counts: `audioSeconds` (SUP-1128) stays behind ' +
+      'with them, and the seconds it priced are inside the carried monthly total like any other spend.',
   },
   ActivityRollup: {
     notCarried:

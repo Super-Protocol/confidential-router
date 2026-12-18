@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bridgesCompletions, servedCapabilities, servesRoute } from './served-capabilities.js';
+import { bridgesCompletions, metersAudio, servedCapabilities, servesRoute, servesText } from './served-capabilities.js';
 
 describe('servedCapabilities', () => {
   it('reports the legacy route, streaming and tool calling for a chat-only model', () => {
@@ -62,6 +62,51 @@ describe('servesRoute', () => {
         expect(servesRoute(declared, route)).toBe(servedCapabilities(declared).includes(route));
       }
     }
+  });
+});
+
+/** The audio route (SUP-1128), which brings nothing else with it. */
+describe('servedCapabilities, for transcription', () => {
+  it('reports the audio route and nothing else for a transcription-only model', () => {
+    expect(servedCapabilities(['transcription'])).toEqual(['transcription']);
+  });
+
+  it('does not report streaming: the route answers one body', () => {
+    expect(servedCapabilities(['transcription'])).not.toContain('streaming');
+  });
+
+  it('does not report the legacy completions route: there is no prompt to wrap', () => {
+    expect(servedCapabilities(['transcription'])).not.toContain('completions');
+    expect(bridgesCompletions(['transcription'])).toBe(false);
+  });
+
+  it('sits in canonical order beside the routes a mixed model also serves', () => {
+    expect(servedCapabilities(['transcription', 'chat'])).toEqual([
+      'chat',
+      'completions',
+      'transcription',
+      'tools',
+      'streaming',
+    ]);
+  });
+
+  it('gates the route the same way the catalogue lists it', () => {
+    expect(servesRoute(['transcription'], 'transcription')).toBe(true);
+    expect(servesRoute(['chat'], 'transcription')).toBe(false);
+    expect(servesRoute(['transcription'], 'chat')).toBe(false);
+  });
+});
+
+describe('metersAudio and servesText', () => {
+  it('separates the two meters by what the model declares, never by its price', () => {
+    expect(metersAudio(['transcription'])).toBe(true);
+    expect(metersAudio(['chat'])).toBe(false);
+    expect(servesText(['transcription'])).toBe(false);
+    expect(servesText(['chat'])).toBe(true);
+    expect(servesText(['embeddings'])).toBe(true);
+    // A model that serves both has a context window *and* a per-second price.
+    expect(servesText(['chat', 'transcription'])).toBe(true);
+    expect(metersAudio(['chat', 'transcription'])).toBe(true);
   });
 });
 
