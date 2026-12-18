@@ -37,11 +37,24 @@ export class OpenAiExceptionFilter implements ExceptionFilter {
       return;
     }
 
-    for (const [header, value] of Object.entries(error.headers)) {
-      response.setHeader(header, value);
-    }
-    response.status(error.status).type('application/json').send(error.toBody());
+    writeOpenAiError(response, error);
   }
+}
+
+/**
+ * Writes one `OpenAiApiError` as the contract's JSON, headers included.
+ *
+ * Shared by the three places that answer on this surface without a controller
+ * behind them — the filter above, the body-parser error handler below, and the
+ * upload admission middleware that sheds before anything is buffered
+ * (`upload-admission.ts`). A refusal written by hand in any of them would be the
+ * one that forgets `Retry-After`.
+ */
+export function writeOpenAiError(response: Response, error: OpenAiApiError): void {
+  for (const [header, value] of Object.entries(error.headers)) {
+    response.setHeader(header, value);
+  }
+  response.status(error.status).type('application/json').send(error.toBody());
 }
 
 /**
@@ -88,7 +101,7 @@ export function jsonErrorMiddleware(
     next(error);
     return;
   }
-  response.status(openAiError.status).type('application/json').send(openAiError.toBody());
+  writeOpenAiError(response, openAiError);
 }
 
 /**

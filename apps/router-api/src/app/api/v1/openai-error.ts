@@ -374,6 +374,40 @@ export const openAiErrors = {
       message,
     }),
 
+  /**
+   * The process is already holding as much upload as it is allowed to hold, so
+   * this one is shed rather than buffered (SUP-1142).
+   *
+   * The refusal the audio route was missing. `POST /v1/audio/transcriptions`
+   * accepts 25 MiB, and every byte of it is buffered in this process and then
+   * re-emitted — so enough concurrent uploads inside the documented limit used to
+   * exhaust the container's memory and have the kubelet kill it, which answers
+   * *every* caller with the ingress's `502`/`503` HTML page for about a minute.
+   * One client's voice notes could take the deployment down for all of them.
+   *
+   * A `503` and not a `429`: nothing about the key is at fault and no budget of
+   * its own was spent, which is what `rate_limit_exceeded` means on this surface
+   * — this is the process saying it is momentarily full. `Retry-After: 1`
+   * because the condition clears as soon as an upload ahead of it finishes, and
+   * because every OpenAI-compatible SDK retries a 503 by itself: the shed
+   * arrives as a pause rather than as an error, which is the whole difference
+   * between this and the restart it replaces.
+   *
+   * `Cache-Control: no-store` for the same reason the gatekeeper's denials carry
+   * it: a cached "full" would outlive the second it was true for.
+   */
+  uploadCapacity: () =>
+    new OpenAiApiError({
+      status: 503,
+      type: 'server_error',
+      code: 'upload_capacity',
+      headers: { 'Retry-After': '1', 'Cache-Control': 'no-store' },
+      message:
+        'This router is already handling as much uploaded audio as it can hold at once, so this request was ' +
+        'not read and nothing was sent to a model. Retry it in a moment; a request already in flight has to ' +
+        'finish first.',
+    }),
+
   internal: () =>
     new OpenAiApiError({
       status: 500,

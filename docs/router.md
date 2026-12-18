@@ -52,6 +52,7 @@ server:
   validClientOrigins:                              # CORS + Better Auth trusted origins
     - https://console.tee.swarm.cloud
   maxInferenceRequestBytes: 8388608                # /v1 only; the console keeps 1 MiB
+  maxConcurrentUploadBytes: 67108864               # audio uploads in flight at once, process-wide
   streamKeepAliveAfter: 15s                        # keep below the ingress read timeout
 
 database:
