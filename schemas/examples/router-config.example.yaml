@@ -30,6 +30,17 @@ backends:
     connectTimeout: 5s
     readTimeout: 120s
 
+# POST /v1/audio/transcriptions, which is answered in one body and therefore needs
+# a deadline that covers a whole decode rather than a time to first token. Audio
+# longer than `maxAudioSeconds` is refused at admission with 400 audio_too_long and
+# the ceiling is published as `max_audio_seconds` on GET /v1/models; what is
+# admitted is given `startupAllowance + seconds x realTimeFactor`, never less than
+# the leg's own timeout (SUP-1143).
+transcription:
+  maxAudioSeconds: 300        # 5 minutes of audio per request
+  realTimeFactor: 1           # declared worst case; measured 0.50-0.64 on CPU
+  startupAllowance: 30s       # fixed cost before the first second is decoded
+
 # Router hostnames. The platform publishes /.well-known/swarm-evidence for each of them.
 endpoints:
   - name: llama-33-70b

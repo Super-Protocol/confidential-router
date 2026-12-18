@@ -390,6 +390,54 @@ describe('the stream keep-alive delay', () => {
   });
 });
 
+/**
+ * SUP-1143: the transcription route is synchronous, so the leg's
+ * `connectTimeout + readTimeout` bounded a whole decode and became a duration
+ * ceiling nobody declared. These three numbers are the declared one.
+ */
+describe('the transcription section', () => {
+  it('defaults to five minutes of audio at a declared real-time factor of one', () => {
+    const config = RouterConfigSchema.parse({ auth: { secret: SECRET } });
+
+    expect(config.transcription).toEqual({ maxAudioSeconds: 300, realTimeFactor: 1, startupAllowance: 30_000 });
+  });
+
+  it('accepts a deployment that has measured its own upstream', () => {
+    const config = RouterConfigSchema.parse({
+      auth: { secret: SECRET },
+      transcription: { maxAudioSeconds: 900, realTimeFactor: 0.6, startupAllowance: '20s' },
+    });
+
+    expect(config.transcription).toEqual({ maxAudioSeconds: 900, realTimeFactor: 0.6, startupAllowance: 20_000 });
+  });
+
+  /**
+   * The three together are a promise about how long one HTTP request may hang,
+   * and every hop in front of this process has a read timeout of its own. A
+   * deployment that promises more than an hour has configured a proxy timeout
+   * instead of a transcript, and should hear so at boot rather than from a caller.
+   */
+  it('refuses a promise no ingress would hold open', () => {
+    const result = RouterConfigSchema.safeParse({
+      auth: { secret: SECRET },
+      transcription: { maxAudioSeconds: 7_200, realTimeFactor: 1 },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0].path).toEqual(['transcription', 'maxAudioSeconds']);
+    expect(result.error?.issues[0].message).toMatch(/7230s/);
+  });
+
+  it('refuses a real-time factor of zero, which would derive no deadline at all', () => {
+    const result = RouterConfigSchema.safeParse({
+      auth: { secret: SECRET },
+      transcription: { realTimeFactor: 0 },
+    });
+
+    expect(result.success).toBe(false);
+  });
+});
+
 describe('the external-endpoint sidecar section', () => {
   it('defaults to a 10-minute re-attestation and a 5-second status poll', () => {
     const config = RouterConfigSchema.parse({ auth: { secret: SECRET } });

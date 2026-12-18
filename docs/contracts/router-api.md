@@ -308,11 +308,49 @@ three formats rather than only on `text`, so a client that reads it does not hav
 asked for — the trust claim is the same claim either way. `X-Confidential-Router-Endpoint` and
 `X-Confidential-Router-Generation-Id` are as on every other route.
 
-**Limits.** The upload ceiling is **25 MiB**, its own and not `server.maxInferenceRequestBytes`; over it
-the answer is `413 request_too_large` naming the ceiling, with no generation row. A body that is not
-`multipart/form-data`, or whose parts this router cannot read, is `400 invalid_multipart`; so is a form
-with more than 64 parts. A form with no `file` part is `400 missing_field` with `param: "file"`, refused
-here rather than forwarded — nothing is sent upstream and no generation row is written.
+**Limits.** Two of them, and they bound different things. The upload ceiling is **25 MiB**, its own and
+not `server.maxInferenceRequestBytes`; over it the answer is `413 request_too_large` naming the ceiling,
+with no generation row. The ceiling that decides whether a recording can actually be transcribed is a
+**duration**: `transcription.maxAudioSeconds`, **300 s by default**, published as `max_audio_seconds` on
+every transcription model in `GET /v1/models`. Audio the router reads a longer duration out of is
+`400 audio_too_long` with `param: "file"`, before anything is forwarded and with no generation row.
+
+The two are not interchangeable and neither can be derived from the other, which is the whole of SUP-1143.
+25 MiB is 13 minutes of 16 kHz mono WAV and the better part of an hour of MP3, so bytes imply a duration
+only once a bitrate is assumed; and a route answered in one body is bounded by time, not by size. Until
+this was written down the size limit was the published one and the duration limit was an accident — the
+leg's `connectTimeout + readTimeout`, a figure chosen for a chat completion's *first token*, which on the
+deployment SUP-1129 measured worked out at about **245 s of audio** and moved with the model, the thread
+count and the node. A caller who respected the published 25 MiB got `504 upstream_timeout` after two
+minutes, with a message about a backend that was working perfectly.
+
+So the deadline is derived from the audio instead, per request:
+
+```
+deadline = max(connectTimeout + readTimeout,
+               transcription.startupAllowance + audioSeconds × transcription.realTimeFactor)
+```
+
+`realTimeFactor` is the deployment's declared worst case in wall-clock seconds per second of audio
+(`1` by default; `whisper-large-v3-turbo` int8 on four CPU threads measured 0.50–0.64), and
+`startupAllowance` is the fixed cost of a request before any audio is decoded (`30s` by default; about
+12 s measured, which is why 10 s of audio took 15.9 s and 240 s took 119.0 s on the same endpoint). The
+`max` is the floor and it matters: a short clip keeps the leg's full patience, because a CPU upstream
+serves a few threads and a voice note queued behind a long recording waits for the long one. The three
+together may not promise a request longer than an hour — the boot refuses that, because no ingress in
+front of this deployment would hold the connection.
+
+The audio's duration is read from the upload's container header, the same read the meter falls back on
+(**Metering** below). A container this router has no reader for is **served**, not refused: it gets the
+deadline the declared ceiling would need, which is the most this route ever waits. A deadline that does
+expire answers `504 upstream_timeout` whose message names this router's own limit and what was uploaded,
+rather than a backend that "did not start answering" — a true sentence about a chat completion and a
+misleading one about a route whose answer is a single body.
+
+A body that is not `multipart/form-data`, or whose parts this router cannot read, is
+`400 invalid_multipart`; so is a form with more than 64 parts. A form with no `file` part is
+`400 missing_field` with `param: "file"`, refused here rather than forwarded — nothing is sent upstream
+and no generation row is written.
 
 **Metering.** Seconds of audio, not tokens: `audio_seconds × pricing.audio_per_second_micros`, rounded up
 once to the next micro-USD (see **Metering** below). The seconds are the upstream's own
@@ -338,6 +376,12 @@ metered at zero, which is the safe direction.
   "pricing": { "prompt_per_1m_micros": 280000, "completion_per_1m_micros": 420000 },
   "endpoint": { "name": "llama-33-70b", "hostname": "llama-33-70b.tee.swarm.cloud", "tee": "Intel TDX (GCP)" },
   "capabilities": ["chat", "completions", "tools", "streaming"]
+}, {
+  "id": "openai/whisper-large-v3-turbo:snp", "object": "model", "created": 1766000000, "owned_by": "confidential-router",
+  "name": "Whisper large-v3-turbo", "context_length": null, "max_audio_seconds": 300,
+  "pricing": { "prompt_per_1m_micros": 0, "completion_per_1m_micros": 0, "audio_per_second_micros": 100 },
+  "endpoint": { "name": "whisper-cloud", "hostname": "whisper-cloud.swarm.superprotocol.dev" },
+  "capabilities": ["transcription"]
 } ] }
 ```
 
@@ -362,7 +406,12 @@ model as `["embeddings"]` — no streaming, which that route never does — and 
 `["transcription"]`. A model whose only route is `transcription` has no text window, so its
 `context_length` is **`null`** rather than a figure, and `pricing.audio_per_second_micros` is present
 beside the two per-million fields; on a model that serves no audio route the audio field is **absent**
-rather than zero, for the same reason `endpoint.tee` is omitted rather than blank. The admission gate and this list read
+rather than zero, for the same reason `endpoint.tee` is omitted rather than blank. Such a model also
+carries **`max_audio_seconds`** — what `context_length` is for a text model, in the unit this route is
+metered and bounded in: the longest recording one request may carry
+(`transcription.maxAudioSeconds`, and the figure the route enforces at admission). It is published
+because the alternative is the one SUP-1143 found: a client learning the real ceiling from a `504` it
+cannot act on. The admission gate and this list read
 the same function, so a route is accepted **exactly** when it is listed; `test/v1-completions.e2e.spec.ts`
 asserts that over HTTP for every declarable shape. The declared list stays visible to operators as
 `ExternalEndpointModel.capabilities` / `RouteCapability` in the console schema.
@@ -646,7 +695,7 @@ OpenAI shape, always JSON, always `Content-Type: application/json`:
 
 | HTTP | `type` | `code` |
 | --- | --- | --- |
-| 400 | `invalid_request_error` | `invalid_json`, `invalid_multipart`, `missing_field`, `unsupported_parameter`, `context_length_exceeded` |
+| 400 | `invalid_request_error` | `invalid_json`, `invalid_multipart`, `missing_field`, `unsupported_parameter`, `context_length_exceeded`, `audio_too_long` |
 | the upstream's own 4xx (`400`, `422`, …) | `invalid_request_error` | `upstream_invalid_request` — see below |
 | 401 | `authentication_error` | `invalid_api_key`, `api_key_placeholder`, `api_key_revoked`, `api_key_expired` |
 | 402 | `insufficient_credits` | `insufficient_credits`, `key_spend_limit_reached` |
@@ -665,6 +714,11 @@ megabytes of JSON, and a client that trusts the advertised figure has to be able
 ceiling the answer is `413 request_too_large`, and its message names the ceiling — the only way a client
 learns a deployment's value. `POST /v1/audio/transcriptions` has a ceiling of its own, a fixed **25 MiB**,
 because what it carries is a file rather than a prompt sized against a context window.
+
+`audio_too_long` is that route's *other* ceiling, and a 400 rather than a 413 because this one is about
+time: the upload declares more audio than `transcription.maxAudioSeconds`, and the fix is to split the
+recording rather than to compress it. Its message names the limit in the same units the catalogue
+publishes it in (SUP-1143).
 
 `invalid_multipart` is the transcription route's own 400 and the one body shape under `/v1` that is not
 JSON: a form with no boundary, a body that ends inside a part, more than 64 parts. Its own code rather
@@ -829,7 +883,10 @@ same four routes to `http://127.0.0.1:<listenPort>` — the egress sidecar's loo
 endpoint, recorded on its `external_endpoints` row — with `model` rewritten to the registered upstream
 name and `Authorization: Bearer <upstream API key>` **injected by router-api** from the sealed envelope;
 the sidecar passes that header through untouched and holds no credential of its own. Timeouts
-`externalEndpoints.{connectTimeout, readTimeout}`.
+`externalEndpoints.{connectTimeout, readTimeout}` — except on the transcription route, which derives a
+longer deadline from the audio it carries, because its answer is one body rather than a stream that
+starts early (SUP-1143; see `POST /v1/audio/transcriptions` above). The same override applies on the
+LiteLLM leg.
 
 `POST /v1/audio/transcriptions` is the one that does not carry `content-type: application/json`: the
 client's own `multipart/form-data` content type travels with it, boundary included, and the body is the

@@ -129,6 +129,19 @@ export interface GatewayContext {
    * serialise JSON as it always has.
    */
   upload: AudioUpload | null;
+  /**
+   * How long the uploaded recording says it is, read from its container header on
+   * the way in — or null for a container this router cannot read, and on every
+   * route but `transcription`.
+   *
+   * Read once and carried, because three things need the same figure and two of
+   * them run where the bytes are no longer at hand: the admission ceiling
+   * (SUP-1143), the deadline derived for this request, the meter's fallback when
+   * the upstream reports no `duration` of its own, and the sentence a deadline
+   * expiry is reported with. It is the upload's own claim, not a measurement by
+   * the model — `audio-duration.ts` says what that is worth.
+   */
+  uploadAudioSeconds: number | null;
   stream: boolean;
   /**
    * The upstream path this request is forwarded to. Normally

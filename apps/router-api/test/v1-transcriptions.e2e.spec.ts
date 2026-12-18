@@ -44,6 +44,8 @@ const MODEL_ID = 'openai/whisper-large-v3-turbo:snp';
 const UPSTREAM_MODEL = 'Systran/faster-whisper-large-v3-turbo';
 /** A chat model on the same endpoint, for the capability refusal. */
 const CHAT_MODEL_ID = 'partner/chat:snp';
+/** This deployment's transcription ceiling, in seconds of audio (SUP-1143). */
+const MAX_AUDIO_SECONDS = 60;
 
 const litellm = new MockLiteLlm();
 const sidecar = new MockEgressSidecar();
@@ -85,7 +87,21 @@ beforeAll(async () => {
   harness = await createHarness({
     env: { CR_API_SECRETS_KEY: Buffer.alloc(32, 9).toString('base64url') },
     config: routerConfigFor(litellmUrl, {
-      externalEndpoints: { adminListen, configFile: join(configDir, 'gatekeeper.yaml'), statusPollInterval: 0 },
+      externalEndpoints: {
+        adminListen,
+        configFile: join(configDir, 'gatekeeper.yaml'),
+        statusPollInterval: 0,
+        // A two-second leg deadline, which is the figure every other route is
+        // bounded by — and the one a transcription has to be allowed to exceed
+        // (SUP-1143). Scaled down from production's `5s + 120s` so the proof
+        // costs a few seconds instead of minutes.
+        connectTimeout: '1s',
+        readTimeout: '1s',
+      },
+      // A minute, so the duration refusal (SUP-1143) is exercised by a 90-second
+      // WAV rather than by the 13 minutes the 25 MiB size ceiling would need, and
+      // a derived deadline of `3s + 0.1 x seconds` for the same reason.
+      transcription: { maxAudioSeconds: MAX_AUDIO_SECONDS, realTimeFactor: 0.1, startupAllowance: '3s' },
     }),
   });
   workspaceId = (await seedWorkspace(harness.app, START_BALANCE)).id;
@@ -104,6 +120,7 @@ beforeEach(async () => {
   litellm.reset();
   sidecar.reset();
   sidecar.transcriptions.clear();
+  sidecar.transcriptionDelays.clear();
   await dataSource().getRepository(Generation).clear();
   await dataSource().getRepository(CreditTransaction).delete({ workspaceId });
   await dataSource().getRepository(Workspace).update({ id: workspaceId }, { balanceMicros: START_BALANCE });
@@ -389,6 +406,37 @@ describe('what the route refuses', () => {
     expect((await generations())[0].status).toBe('ok');
   });
 
+  /**
+   * SUP-1143. The route accepted a 25 MiB body and gave the upstream 125 s to
+   * answer, which on a real deployment worked out at about 245 s of audio — so a
+   * caller who respected the published size limit got a `504` naming the backend,
+   * two minutes in, for a request that was valid by the contract. The ceiling is
+   * now a duration, it is declared, and it is refused here: fast, before anything
+   * is forwarded, and in the units a caller can act on.
+   */
+  it('refuses a recording longer than this router transcribes, before anything is forwarded', async () => {
+    const response = await transcribe({}, wav(90)).expect(400);
+
+    expect(response.body.error).toMatchObject({
+      type: 'invalid_request_error',
+      code: 'audio_too_long',
+      param: 'file',
+    });
+    expect(response.body.error.message).toContain('60 seconds');
+    expect(response.body.error.message).toContain('90 seconds');
+    // The whole point of refusing at admission: no round trip, no rate-limit
+    // slot, no metering row, nothing debited.
+    expect(sidecar.requests).toEqual([]);
+    expect(await generations()).toEqual([]);
+    expect(await balance()).toBe(START_BALANCE);
+  });
+
+  it('serves a recording exactly at the ceiling', async () => {
+    const response = await transcribe({}, wav(MAX_AUDIO_SECONDS)).expect(200);
+
+    expect(response.body.text).toBe(TRANSCRIPTION_BODY.text);
+  });
+
   it('refuses a transcription against a chat model, and a chat completion against this one', async () => {
     const audio = await transcribe({ model: CHAT_MODEL_ID }).expect(400);
     expect(audio.body.error.code).toBe('unsupported_parameter');
@@ -403,6 +451,44 @@ describe('what the route refuses', () => {
 
     expect(await generations()).toEqual([]);
   });
+});
+
+/**
+ * SUP-1143, the other half: the route is synchronous, so the leg's
+ * `connectTimeout + readTimeout` bounds the *whole decode* rather than a time to
+ * first token. Left at the chat figure it cut off audio the route had already
+ * accepted — about 245 s of it on the deployment SUP-1129 measured, against an
+ * upload limit permitting 13 minutes of WAV.
+ *
+ * Here the leg allows 2 s and the audio is given `3s + 0.1 × seconds`.
+ */
+describe('the deadline a transcription is given', () => {
+  it('outlasts the leg deadline every other route is bounded by', async () => {
+    // Over the 2 s the leg allows, inside the 3.2 s this recording's audio buys.
+    sidecar.transcriptionDelays.set(endpointName, 2_500);
+
+    const response = await transcribe().expect(200);
+
+    expect(response.body.text).toBe(TRANSCRIPTION_BODY.text);
+    expect((await generations())[0].status).toBe('ok');
+  }, 20_000);
+
+  /**
+   * And when it does expire, the caller is told what this router promises rather
+   * than that a backend never started answering — a sentence that is true of a
+   * chat completion and misleading about a route whose answer is one body.
+   */
+  it('reports an expiry as this route’s own limit, not as a backend that never answered', async () => {
+    sidecar.transcriptionDelays.set(endpointName, 10_000);
+
+    const response = await transcribe().expect(504);
+
+    expect(response.body.error).toMatchObject({ type: 'upstream_error', code: 'upstream_timeout' });
+    expect(response.body.error.message).toContain('did not finish transcribing');
+    expect(response.body.error.message).toContain('at most 60 seconds');
+    expect(response.body.error.message).not.toContain('did not start answering');
+    expect((await generations())[0].status).toBe('error');
+  }, 20_000);
 });
 
 describe('the catalogue', () => {
@@ -425,5 +511,25 @@ describe('the catalogue', () => {
     const chat = (response.body.data as Record<string, unknown>[]).find((model) => model.id === CHAT_MODEL_ID);
     expect(chat?.pricing).not.toHaveProperty('audio_per_second_micros');
     expect(chat?.context_length).toBe(8192);
+  });
+
+  /**
+   * What `context_length` is for a text model, in this route's own unit: the
+   * ceiling a client has to chunk against. Published because the alternative is
+   * the one SUP-1143 found — learning the real limit from a `504` that blames the
+   * backend.
+   */
+  it('publishes the audio ceiling the route actually enforces, and only on the audio model', async () => {
+    const response = await request(harness.app.getHttpServer()).get('/v1/models').set(bearer(secret)).expect(200);
+
+    const models = response.body.data as Record<string, unknown>[];
+    expect(models.find((model) => model.id === MODEL_ID)?.max_audio_seconds).toBe(MAX_AUDIO_SECONDS);
+    expect(models.find((model) => model.id === CHAT_MODEL_ID)).not.toHaveProperty('max_audio_seconds');
+
+    const one = await request(harness.app.getHttpServer())
+      .get(`/v1/models/${MODEL_ID}`)
+      .set(bearer(secret))
+      .expect(200);
+    expect(one.body.max_audio_seconds).toBe(MAX_AUDIO_SECONDS);
   });
 });

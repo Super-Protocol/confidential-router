@@ -1,4 +1,4 @@
-import { booleanish, durationMs, integerish, stringArrayish } from '@confidential-router/server-common';
+import { booleanish, durationMs, integerish, numberish, stringArrayish } from '@confidential-router/server-common';
 import { z } from 'zod';
 import { MAX_OPERATOR_CREDIT_MICROS } from './billing/money.js';
 
@@ -133,6 +133,87 @@ const LiteLlmSchema = z
   .prefault({});
 
 const BackendsSchema = z.strictObject({ litellm: LiteLlmSchema }).prefault({});
+
+/**
+ * The longest synchronous transcription this deployment will hold a connection
+ * open for, expressed in the unit the route is actually limited by.
+ *
+ * Not a knob — a bound on the three below. `POST /v1/audio/transcriptions` is
+ * answered in one body, so the deadline derived here is wall-clock time one HTTP
+ * request spends waiting, and every hop in front of this process has a read
+ * timeout of its own. An hour is already past any ingress default by an order of
+ * magnitude: a deployment that configures a promise longer than this has
+ * configured a `504` from the proxy instead of an answer, and should be told at
+ * boot rather than by a caller.
+ */
+export const MAX_TRANSCRIPTION_DEADLINE_MS = 60 * 60 * 1000;
+
+/**
+ * What `POST /v1/audio/transcriptions` promises, in seconds of audio (SUP-1143).
+ *
+ * The route is synchronous by decision (SUP-1126), so the deadline around its
+ * upstream call is not the time-to-first-token it is on every other route: it is
+ * the time to the *whole* transcript. A chat default therefore becomes a duration
+ * ceiling nobody declared — on the 0.21.0 deployment SUP-1129 measured, the 125 s
+ * the external leg allows worked out at about 245 s of audio, against an upload
+ * limit that permits 13 minutes of 16 kHz WAV and hours of MP3. Two limits
+ * contradicting each other, and only the size one was written down.
+ *
+ * These three numbers are the contract instead, and they are all about audio:
+ *
+ * - `maxAudioSeconds` is the promise. Audio the router can read a longer duration
+ *   out of is refused at admission, naming the limit, rather than accepted and
+ *   abandoned two minutes later with an error that blames the backend.
+ * - `realTimeFactor` is the declared worst case: wall-clock seconds an upstream
+ *   may spend per second of audio. Measured on the SUP-1129 cloud at 0.50-0.64 on
+ *   CPU (the listing quotes 0.29-0.37 from a kind cluster), so `1` is a little
+ *   over 1.5x the worst figure anybody has seen.
+ * - `startupAllowance` is the fixed cost of a request before any audio is
+ *   processed, which is why decode time is not proportional to duration: 10 s of
+ *   audio measured 15.9 s and 240 s measured 119.0 s on the same endpoint.
+ *
+ * `transcription-limits.ts` derives the per-request deadline from them, so the
+ * ceiling and the deadline cannot disagree again: whatever this route admits, the
+ * upstream has been given time to finish.
+ *
+ * The *size* ceiling stays where it is (`MAX_AUDIO_UPLOAD_BYTES`, 25 MiB) and
+ * keeps its own job — bounding what one request buffers. It was never a statement
+ * about duration: 25 MiB is 13 minutes of 16 kHz WAV and the better part of an
+ * hour of MP3, so no deadline can be derived from it without assuming a bitrate.
+ */
+const TranscriptionSchema = z
+  .strictObject({
+    /** Longest recording one request may carry, in seconds of audio. */
+    maxAudioSeconds: integerish().pipe(z.number().int().min(1).max(86_400)).prefault(300),
+    /** Declared worst case, in wall-clock seconds per second of audio. */
+    realTimeFactor: numberish().pipe(z.number().positive().max(100)).prefault(1),
+    /**
+     * The fixed part of a transcription's cost — model warm-up, feature
+     * extraction, the round trip — before the first second of audio is decoded.
+     *
+     * Also the floor under a short clip's deadline together with the leg's own
+     * timeout, which is what keeps a voice note from being abandoned while the
+     * upstream works through a queue.
+     */
+    startupAllowance: durationMs('30s'),
+  })
+  .check((ctx) => {
+    const { maxAudioSeconds, realTimeFactor, startupAllowance } = ctx.value;
+    const worstCaseMs = startupAllowance + maxAudioSeconds * realTimeFactor * 1000;
+    if (worstCaseMs > MAX_TRANSCRIPTION_DEADLINE_MS) {
+      ctx.issues.push({
+        code: 'custom',
+        input: ctx.value,
+        path: ['maxAudioSeconds'],
+        message:
+          'transcription.{maxAudioSeconds, realTimeFactor, startupAllowance} promise a synchronous request of ' +
+          `${Math.round(worstCaseMs / 1000)}s, which is past the 1h no ingress in front of this deployment will ` +
+          'hold open: the caller would get a proxy timeout instead of a transcript. Lower the ceiling, or the ' +
+          'declared real-time factor if this deployment has measured a faster one.',
+      });
+    }
+  })
+  .prefault({});
 
 /**
  * One entry of an endpoint's image allow-list: the same `{ name, digest }` pair a
@@ -1042,6 +1123,7 @@ export const RouterConfigSchema = z.strictObject({
   server: ServerSchema,
   database: DatabaseSchema,
   backends: BackendsSchema,
+  transcription: TranscriptionSchema,
   endpoints: z.array(EndpointSchema).prefault([]),
   models: z.array(ModelSchema).prefault([]),
   evidence: EvidenceSchema,

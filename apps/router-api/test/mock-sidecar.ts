@@ -93,6 +93,18 @@ function isJson(contentType: string | undefined): boolean {
  * Deliberately crude — this is a mock, and what it imitates is an upstream that
  * takes the field at face value.
  */
+/** The answer itself, split out so a delayed one is the same bytes as a prompt one. */
+function answerTranscription(raw: Buffer, body: Record<string, unknown>, response: ServerResponse): void {
+  if (streamRequested(raw)) {
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'x-gatekeeper-verdict': 'allow' });
+    response.write(`data: ${JSON.stringify({ type: 'transcript.text.delta', delta: body.text })}\n\n`);
+    response.end('data: [DONE]\n\n');
+    return;
+  }
+  response.writeHead(200, { 'content-type': 'application/json', 'x-gatekeeper-verdict': 'allow' });
+  response.end(JSON.stringify(body));
+}
+
 function streamRequested(raw: Buffer): boolean {
   const match = /name="stream"\r\n\r\n([^\r]*)\r\n/.exec(raw.toString('latin1'));
   return match !== null && !['', 'false', '0'].includes(match[1].trim().toLowerCase());
@@ -119,6 +131,17 @@ export class MockEgressSidecar {
    * container-header fallback.
    */
   readonly transcriptions = new Map<string, Record<string, unknown>>();
+  /**
+   * How long the upstream takes to answer a transcription, by endpoint name, in
+   * milliseconds (SUP-1143).
+   *
+   * A synchronous transcription flushes headers and body together, so this delay
+   * is the whole of what the router's deadline has to cover — which is the
+   * property that made a chat default act as an undeclared ceiling on audio
+   * length. A test sets it to prove that the deadline this route derives is the
+   * one actually armed.
+   */
+  readonly transcriptionDelays = new Map<string, number>();
 
   private readonly listeners = new Map<string, Server>();
   private admin?: Server;
@@ -247,14 +270,14 @@ export class MockEgressSidecar {
       return;
     }
     const body = this.transcriptions.get(endpoint) ?? TRANSCRIPTION_BODY;
-    if (streamRequested(raw)) {
-      response.writeHead(200, { 'content-type': 'text/event-stream', 'x-gatekeeper-verdict': 'allow' });
-      response.write(`data: ${JSON.stringify({ type: 'transcript.text.delta', delta: body.text })}\n\n`);
-      response.end('data: [DONE]\n\n');
+    const delay = this.transcriptionDelays.get(endpoint);
+    if (delay) {
+      // `unref`, so a test that abandons a slow answer does not hold the suite
+      // open waiting for a body nobody is left to read.
+      setTimeout(() => answerTranscription(raw, body, response), delay).unref();
       return;
     }
-    response.writeHead(200, { 'content-type': 'application/json', 'x-gatekeeper-verdict': 'allow' });
-    response.end(JSON.stringify(body));
+    answerTranscription(raw, body, response);
   }
 
   private listModels(endpoint: string, response: ServerResponse): void {

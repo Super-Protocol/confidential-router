@@ -1,6 +1,8 @@
-import { Controller, Get, Param, Req, UseFilters, UseGuards } from '@nestjs/common';
+import { Controller, Get, Inject, Param, Req, UseFilters, UseGuards } from '@nestjs/common';
+import { ConfigType } from '@nestjs/config';
 import { ApiBearerAuth, ApiExcludeController } from '@nestjs/swagger';
 import { metersAudio, servedCapabilities, servesText } from '../../catalog/served-capabilities.js';
+import { routerConfig } from '../../config.js';
 import { EvidenceService, teeLabelOfBundle } from '../../evidence/index.js';
 import { ApiKeyGuard, type ApiKeyRequest, apiKeyOf } from './api-key.guard.js';
 import type { RoutedModel } from './gateway.types.js';
@@ -38,13 +40,18 @@ export class ModelsController {
   constructor(
     private readonly policy: GatewayPolicyService,
     private readonly evidence: EvidenceService,
+    @Inject(routerConfig.KEY) private readonly config: ConfigType<typeof routerConfig>,
   ) {}
 
   @Get()
   async list(@Req() request: ApiKeyRequest): Promise<{ object: 'list'; data: ReturnType<typeof presentModel>[] }> {
     const models = this.policy.listModels(apiKeyOf(request).key);
     const tee = await this.teeLabels(models);
-    return { object: 'list', data: models.map((model) => presentModel(model, tee.get(model.endpoint.id) ?? null)) };
+    const maxAudioSeconds = this.config.transcription.maxAudioSeconds;
+    return {
+      object: 'list',
+      data: models.map((model) => presentModel(model, tee.get(model.endpoint.id) ?? null, maxAudioSeconds)),
+    };
   }
 
   /**
@@ -60,7 +67,7 @@ export class ModelsController {
       throw openAiErrors.modelNotFound(wanted);
     }
     const tee = await this.teeLabels([model]);
-    return presentModel(model, tee.get(model.endpoint.id) ?? null);
+    return presentModel(model, tee.get(model.endpoint.id) ?? null, this.config.transcription.maxAudioSeconds);
   }
 
   /**
@@ -87,7 +94,7 @@ export class ModelsController {
   }
 }
 
-function presentModel(model: RoutedModel, tee: string | null) {
+function presentModel(model: RoutedModel, tee: string | null, maxAudioSeconds: number) {
   return {
     id: model.id,
     object: 'model' as const,
@@ -98,6 +105,13 @@ function presentModel(model: RoutedModel, tee: string | null) {
     // transcription-only model has no context window, and an integer here would
     // be read as a promise about a route it does not serve (SUP-1128).
     context_length: servesText(model.capabilities) ? model.contextLength : null,
+    // What `context_length` is for a text model, in the unit this route is
+    // metered and bounded in: the longest recording one request may carry
+    // (SUP-1143). Present only on a model that serves the audio route, and it is
+    // the figure the route enforces — audio longer than this is refused at
+    // admission rather than abandoned on a deadline, so a client can size its
+    // chunks from the catalogue instead of from a `504`.
+    ...(metersAudio(model.capabilities) ? { max_audio_seconds: maxAudioSeconds } : {}),
     pricing: {
       prompt_per_1m_micros: model.promptPer1mMicros,
       completion_per_1m_micros: model.completionPer1mMicros,
