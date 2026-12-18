@@ -98,18 +98,6 @@ function streamRequested(raw: Buffer): boolean {
   return match !== null && !['', 'false', '0'].includes(match[1].trim().toLowerCase());
 }
 
-/** The answer itself, split out so a delayed one is the same bytes as a prompt one. */
-function answerTranscription(raw: Buffer, body: Record<string, unknown>, response: ServerResponse): void {
-  if (streamRequested(raw)) {
-    response.writeHead(200, { 'content-type': 'text/event-stream', 'x-gatekeeper-verdict': 'allow' });
-    response.write(`data: ${JSON.stringify({ type: 'transcript.text.delta', delta: body.text })}\n\n`);
-    response.end('data: [DONE]\n\n');
-    return;
-  }
-  response.writeHead(200, { 'content-type': 'application/json', 'x-gatekeeper-verdict': 'allow' });
-  response.end(JSON.stringify(body));
-}
-
 export class MockEgressSidecar {
   readonly requests: RecordedUpstreamRequest[] = [];
   /** Per-endpoint data-plane behaviour, by endpoint name. */
@@ -145,6 +133,15 @@ export class MockEgressSidecar {
 
   private readonly listeners = new Map<string, Server>();
   private admin?: Server;
+  /**
+   * Set while {@link holdTranscriptions} is in force: every transcription waits
+   * on it before answering.
+   *
+   * The only way to have two uploads in flight at once, which is what the upload
+   * ceiling is about (SUP-1142) — a mock that answers immediately never has a
+   * second request to shed.
+   */
+  private transcriptionGate: Promise<void> | null = null;
 
   /** Starts one loopback listener and returns the port to record on the row. */
   async listener(endpoint: string): Promise<number> {
@@ -174,7 +171,7 @@ export class MockEgressSidecar {
           return;
         }
         if (request.url === '/v1/audio/transcriptions') {
-          this.transcribe(endpoint, raw, response);
+          void this.transcribe(endpoint, raw, response);
           return;
         }
         this.respond(endpoint, body, response);
@@ -244,6 +241,25 @@ export class MockEgressSidecar {
   reset(): void {
     this.requests.length = 0;
     this.proxyFailuresServed.clear();
+    this.transcriptionGate = null;
+  }
+
+  /**
+   * Holds every transcription open until the returned function is called, so a
+   * test can have one upload in flight while it sends the next.
+   */
+  holdTranscriptions(): () => void {
+    let open = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    this.transcriptionGate = gate;
+    return () => {
+      if (this.transcriptionGate === gate) {
+        this.transcriptionGate = null;
+      }
+      open();
+    };
   }
 
   async stop(): Promise<void> {
@@ -264,7 +280,8 @@ export class MockEgressSidecar {
    * is exactly the `502` the gate exists to prevent, failing the suite loudly
    * rather than letting a valid request come back broken on production.
    */
-  private transcribe(endpoint: string, raw: Buffer, response: ServerResponse): void {
+  private async transcribe(endpoint: string, raw: Buffer, response: ServerResponse): Promise<void> {
+    await this.transcriptionGate;
     if ((this.behaviour.get(endpoint) ?? 'serve') !== 'serve') {
       this.respond(endpoint, {}, response);
       return;
@@ -272,12 +289,21 @@ export class MockEgressSidecar {
     const body = this.transcriptions.get(endpoint) ?? TRANSCRIPTION_BODY;
     const delay = this.transcriptionDelays.get(endpoint);
     if (delay) {
-      // `unref`, so a test that abandons a slow answer does not hold the suite
-      // open waiting for a body nobody is left to read.
-      setTimeout(() => answerTranscription(raw, body, response), delay).unref();
+      // `unref`, so a test that abandons a slow answer — which is the point of
+      // the delay — does not hold the suite open waiting for a body nobody is
+      // left to read.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, delay).unref();
+      });
+    }
+    if (streamRequested(raw)) {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'x-gatekeeper-verdict': 'allow' });
+      response.write(`data: ${JSON.stringify({ type: 'transcript.text.delta', delta: body.text })}\n\n`);
+      response.end('data: [DONE]\n\n');
       return;
     }
-    answerTranscription(raw, body, response);
+    response.writeHead(200, { 'content-type': 'application/json', 'x-gatekeeper-verdict': 'allow' });
+    response.end(JSON.stringify(body));
   }
 
   private listModels(endpoint: string, response: ServerResponse): void {

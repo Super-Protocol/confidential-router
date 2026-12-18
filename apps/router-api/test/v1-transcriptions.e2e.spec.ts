@@ -79,6 +79,20 @@ function wav(seconds: number): Buffer {
 
 const SAMPLE = wav(2);
 
+/**
+ * The process-wide upload ceiling this suite runs under — the smallest the
+ * config schema allows, so the shed can be provoked with two recordings rather
+ * than two files the size of the route's own limit (SUP-1142).
+ *
+ * It changes nothing for the rest of the suite: the ceiling bounds concurrency
+ * and never a lone upload, and every other test here sends one two-second clip
+ * at a time.
+ */
+const UPLOAD_BUDGET_BYTES = 1024 * 1024;
+
+/** Two of these do not fit under {@link UPLOAD_BUDGET_BYTES}; one does. */
+const LONG_SAMPLE = wav(22);
+
 beforeAll(async () => {
   const litellmUrl = await litellm.start();
   const adminListen = await sidecar.adminApi();
@@ -98,6 +112,7 @@ beforeAll(async () => {
         connectTimeout: '1s',
         readTimeout: '1s',
       },
+      server: { maxConcurrentUploadBytes: UPLOAD_BUDGET_BYTES },
       // A minute, so the duration refusal (SUP-1143) is exercised by a 90-second
       // WAV rather than by the 13 minutes the 25 MiB size ceiling would need, and
       // a derived deadline of `3s + 0.1 x seconds` for the same reason.
@@ -328,6 +343,77 @@ describe('a transcription through the egress sidecar', () => {
     expect(await balance()).toBe(START_BALANCE - 2 * AUDIO_PER_SECOND_MICROS);
   });
 });
+
+/**
+ * What a second upload gets while the first one is still being held (SUP-1142).
+ *
+ * The defect was not an answer but a dead process: nothing bounded how many
+ * 25 MiB uploads could be buffered at once, so concurrent recordings inside the
+ * route's documented limit exhausted a 1 GiB container and the kubelet killed
+ * it. For the minute the pod took to come back, every caller got the ingress's
+ * `502`/`503` HTML page — not this surface's error vocabulary at all, so a
+ * client could not tell it from the endpoint having been deleted.
+ *
+ * The acceptance test the bug report asked for is "N concurrent in-contract
+ * uploads leave `restartCount` unchanged", which is a cluster fact. What stands
+ * for it here is the behaviour that makes it true: the request that does not fit
+ * is refused in the router's own words, the one already in flight is still
+ * served in full, and the capacity it was holding is given back.
+ */
+describe('when the process is already full of audio', () => {
+  it('sheds the upload that does not fit, serves the one in flight, and takes the next', async () => {
+    const release = sidecar.holdTranscriptions();
+    // `.then` is what makes supertest send: the first upload has to be in flight
+    // — its bytes reserved — before the second one is admitted or shed.
+    const first = transcribe({}, LONG_SAMPLE)
+      .expect(200)
+      .then((response) => response);
+    await eventually(() => sidecar.requests.some((sent) => sent.path === '/v1/audio/transcriptions'));
+
+    const shed = await transcribe({}, LONG_SAMPLE).expect(503);
+
+    expect(shed.body.error).toMatchObject({ type: 'server_error', code: 'upload_capacity' });
+    // A 503 every OpenAI-compatible SDK retries, with the interval on it: the
+    // shed reaches a client as a pause rather than as an outage.
+    expect(shed.headers['retry-after']).toBe('1');
+    // Nothing was forwarded and nothing was metered — the upload was never read.
+    expect(sidecar.requests.filter((sent) => sent.path === '/v1/audio/transcriptions')).toHaveLength(1);
+
+    release();
+    expect((await first).body.text).toBe(TRANSCRIPTION_BODY.text);
+
+    // The reservation came back with the response, so the next upload is served
+    // rather than shed for a predecessor that has already finished.
+    await transcribe({}, LONG_SAMPLE).expect(200);
+    const rows = await generations();
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.status === 'ok')).toBe(true);
+  }, 30_000);
+
+  it('refuses an upload with no credential before reading a byte of it', async () => {
+    // `ApiKeyGuard` runs after the body parser, so until the admission check this
+    // was 25 MiB buffered on behalf of a caller who had presented nothing.
+    const response = await request(harness.app.getHttpServer())
+      .post('/v1/audio/transcriptions')
+      .field('model', MODEL_ID)
+      .attach('file', SAMPLE, { filename: 'sample.wav', contentType: 'audio/wav' })
+      .expect(401);
+
+    expect(response.body.error).toMatchObject({ type: 'authentication_error', code: 'invalid_api_key' });
+    expect(await generations()).toEqual([]);
+  });
+});
+
+/** Polls `read` until it answers true, or gives up after a second. */
+async function eventually(read: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (read()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('The first upload never reached the upstream.');
+}
 
 describe('what the route refuses', () => {
   it('answers an over-ceiling upload with an OpenAI-shaped 413 and meters nothing', async () => {

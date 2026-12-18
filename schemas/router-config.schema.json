@@ -51,6 +51,13 @@
           "default": 8388608,
           "description": "Largest /v1 request body the router accepts, in bytes. Its own limit, well above the 1 MiB the console surfaces keep: a prompt that fills the context_length the catalogue advertises is megabytes of JSON. Raise it for a deployment serving a larger context window, remembering that this number times the expected concurrency is memory."
         },
+        "maxConcurrentUploadBytes": {
+          "type": "integer",
+          "minimum": 1048576,
+          "maximum": 4294967296,
+          "default": 67108864,
+          "description": "How many bytes of uploaded audio this process may hold at once, across all in-flight POST /v1/audio/transcriptions requests. An audio upload is buffered whole — the audio part has to leave the process as the bytes the client sent — and stays buffered until the upstream answers, so without a ceiling enough concurrent uploads inside the route's own 25 MiB limit exhaust the container's memory and the process is OOMKilled, which takes the deployment down for every caller. Over the ceiling the answer is 503 upload_capacity with Retry-After. A request costs roughly twice its upload while it is re-emitted, so budget about twice this figure in memory. A ceiling on concurrency and not on one upload: an otherwise idle process serves an upload of any in-contract size whatever this says."
+        },
         "streamKeepAliveAfter": {
           "$ref": "#/$defs/durationAtLeast1s",
           "default": "15s",

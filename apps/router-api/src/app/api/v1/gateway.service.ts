@@ -97,10 +97,14 @@ export class GatewayService {
     }
     const body = upload ? { ...upload.fields } : bodyOf(request);
     const model = this.resolveAndReport(kind, body, auth);
-    // Read once, here, and carried on the context: the meter's fallback needs it
-    // when the upstream reports no duration of its own, and this route's deadline
-    // is derived from it (SUP-1143). Container headers only — the audio is never
-    // decoded — so this costs a few dozen reads on a 25 MiB buffer.
+    // Read once, here, and carried on the context, because three things need the
+    // same figure and none of them is here: the admission ceiling just below, the
+    // deadline derived for this request (SUP-1143), and the meter's fallback for
+    // an upstream that answered without a `duration` — which runs after
+    // `releaseUploadBytes` has dropped the bytes it was read from (SUP-1142).
+    // Container headers only, a few dozen reads of a fixed-size structure
+    // (`audio-duration.ts`), so paying for it on every transcription rather than
+    // only on the ones that end up needing it costs nothing measurable.
     const uploadAudioSeconds = upload?.file ? audioDurationSeconds(upload.file.bytes, upload.file.filename) : null;
     if (upload) {
       // Beside the `stream` and subtitle-format refusals in order and in spirit:
@@ -221,6 +225,14 @@ export class GatewayService {
     let upstreamResponse: Response;
     try {
       const raw = upstreamUploadFor(context);
+      // The client's own bytes are dropped the moment the upstream's copy exists
+      // (SUP-1142). Two full copies of a 25 MiB upload used to stay live for the
+      // whole upstream wait — a minute and a half for a three-minute recording on
+      // a CPU transcriber — and the one nobody needs any more is the one that
+      // arrived. Everything read off it has already been read: the form's text
+      // fields are in `context.body`, the duration fallback in
+      // `context.uploadAudioSeconds`, and the audio itself is inside `raw`.
+      releaseUploadBytes(context, request);
       upstreamResponse = leg
         ? await this.external.send({
             model: leg,
@@ -269,21 +281,22 @@ export class GatewayService {
       return this.endBeforeTokens({ context, response, pending }, error);
     }
 
-    const outcome = context.upload
-      ? await this.completeTranscription(context, upstreamResponse, response)
-      : stream
-        ? await relayStream({
-            context,
-            upstream: upstreamResponse,
-            response,
-            readTimeoutMs: leg ? this.external.readTimeoutMs : this.upstream.readTimeoutMs,
-            abort,
-            heartbeatIntervalMs,
-            failureMapper: leg
-              ? (failure): Promise<StreamFailure> => this.external.classifyStreamFailure(leg, failure)
-              : undefined,
-          })
-        : await this.completeOnce(context, upstreamResponse, response);
+    const outcome =
+      kind === 'transcription'
+        ? await this.completeTranscription(context, upstreamResponse, response)
+        : stream
+          ? await relayStream({
+              context,
+              upstream: upstreamResponse,
+              response,
+              readTimeoutMs: leg ? this.external.readTimeoutMs : this.upstream.readTimeoutMs,
+              abort,
+              heartbeatIntervalMs,
+              failureMapper: leg
+                ? (failure): Promise<StreamFailure> => this.external.classifyStreamFailure(leg, failure)
+                : undefined,
+            })
+          : await this.completeOnce(context, upstreamResponse, response);
 
     // The meter first, the rate limiter second. `settle` writes to a store that
     // can be unavailable, and a throw there used to lose the row of a request
@@ -639,6 +652,27 @@ function upstreamUploadFor(context: GatewayContext): RawUpstreamBody | null {
     return null;
   }
   return rewriteUploadFields(upload, { model: context.model.upstreamModel, response_format: 'verbose_json' });
+}
+
+/**
+ * Lets go of the bytes the client uploaded, now that the upstream's copy exists
+ * (SUP-1142).
+ *
+ * Both references have to go. `context.upload` holds views onto the request
+ * buffer — the parts and the audio are subarrays, by design, so that the audio
+ * is never copied — and a view keeps the whole buffer alive; `request.body` is
+ * the buffer itself, and it stays reachable for as long as the handler's own
+ * parameter is in scope, which is the entire request.
+ *
+ * Nothing reads either afterwards: the discriminator for the transcription path
+ * is `kind`, and the duration fallback was taken at admission.
+ */
+function releaseUploadBytes(context: GatewayContext, request: ApiKeyRequest): void {
+  if (!context.upload) {
+    return;
+  }
+  context.upload = null;
+  request.body = undefined;
 }
 
 function finishReasonOfBody(payload: unknown): string | null {

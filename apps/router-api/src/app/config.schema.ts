@@ -62,6 +62,38 @@ const ServerSchema = z
      */
     maxInferenceRequestBytes: integerish().pipe(z.number().int().min(1_048_576).max(268_435_456)).prefault(8_388_608),
     /**
+     * How many bytes of uploaded audio this process may be holding at once, across
+     * all in-flight `POST /v1/audio/transcriptions` requests (SUP-1142).
+     *
+     * The other `/v1` bodies are prompts, bounded by
+     * {@link maxInferenceRequestBytes} and released as soon as they are parsed.
+     * An audio upload is a file: it is buffered whole, because the audio part has
+     * to leave this process as the exact bytes the client sent, and it stays
+     * buffered for as long as the upstream takes — which for a three-minute
+     * recording on a CPU transcriber is a minute and a half. Nothing bounded how
+     * many of those could be alive at once, and three concurrent 5.5 MiB uploads
+     * — each one well inside the route's documented 25 MiB — were enough to have
+     * the kubelet `OOMKill` a 1 GiB container and take the deployment down for
+     * every caller.
+     *
+     * 64 MiB by default, and the arithmetic behind it: a request costs roughly
+     * twice its upload while it is being re-emitted (the bytes as they arrived
+     * plus the copy with `model` and `response_format` rewritten), so this ceiling
+     * is about 128 MiB of buffers at the worst instant. That fits beside the heap
+     * in the 1 GiB the chart asks for and leaves room in the 2 GiB it asks for
+     * now. Raise it for a deployment that serves many concurrent uploads and has
+     * the memory to hold them; what cannot be raised is the kernel's opinion.
+     *
+     * It is a ceiling on *concurrency*, not on one upload — an otherwise idle
+     * process serves an upload of any in-contract size whatever this says
+     * (`upload-admission.ts`). The route's own 25 MiB ceiling is fixed and lives
+     * in `audio-upload.ts`, because it is part of the API contract rather than a
+     * deployment's choice.
+     */
+    maxConcurrentUploadBytes: integerish()
+      .pipe(z.number().int().min(1_048_576).max(4_294_967_296))
+      .prefault(67_108_864),
+    /**
      * How long a *streaming* `/v1` request may wait in silence before the router
      * opens its event stream and starts heart-beating into it.
      *

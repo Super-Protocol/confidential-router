@@ -15,6 +15,7 @@ import {
 import { MAX_AUDIO_UPLOAD_BYTES } from './api/v1/audio-upload.js';
 import { V1_BASE_PATH, V1_TRANSCRIPTIONS_PATH } from './api/v1/gateway.types.js';
 import { jsonErrorMiddleware } from './api/v1/openai-exception.filter.js';
+import { uploadAdmission } from './api/v1/upload-admission.js';
 import { AUTH_BASE_PATH, AuthService } from './auth/index.js';
 import { STRIPE_WEBHOOK_PATH } from './billing/index.js';
 import { validationException } from './common/validation-error.js';
@@ -130,6 +131,20 @@ export function configureApp(app: NestExpressApplication, config: ConfigType<typ
   // before the `/v1` JSON parser, which then finds the body already parsed and
   // leaves it alone; a `413` here reaches the client through
   // `jsonErrorMiddleware` in the OpenAI shape, like any other over-ceiling body.
+  //
+  // Ahead of that parser sits the admission check: whether this process has room
+  // to hold another upload, and whether a credential arrived at all, decided
+  // before a byte is read off the socket (SUP-1142). Without it, enough
+  // concurrent in-contract uploads exhausted the container's memory and the
+  // kubelet killed it, which answered every caller with the ingress's own HTML
+  // page for a minute.
+  app.use(
+    V1_TRANSCRIPTIONS_PATH,
+    uploadAdmission({
+      maxInFlightBytes: config.server.maxConcurrentUploadBytes,
+      maxUploadBytes: MAX_AUDIO_UPLOAD_BYTES,
+    }),
+  );
   app.use(V1_TRANSCRIPTIONS_PATH, express.raw({ type: 'multipart/form-data', limit: MAX_AUDIO_UPLOAD_BYTES }));
   // `/v1` is parsed first, under its own limit: an inference request carries a
   // prompt sized against the context window the catalogue advertises, which is

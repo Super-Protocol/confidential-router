@@ -18,6 +18,10 @@ server:
   # /v1 only. The console surfaces keep 1 MiB; a prompt sized against an
   # advertised context window needs megabytes (SUP-339).
   maxInferenceRequestBytes: 8388608
+  # How much uploaded audio may be in flight at once, process-wide. An upload is
+  # buffered whole until the upstream answers, so this is what keeps concurrent
+  # in-contract uploads from being an OOMKill (SUP-1142).
+  maxConcurrentUploadBytes: 67108864
 
 database:
   type: sqlite
