@@ -151,6 +151,14 @@ export const OVERVIEW_DATA = {
  * wrong half silently (SUP-227 — an omitted `available` cost the invite-signup
  * card its snippet). `external-models.spec.ts` is where an EXTERNAL row is
  * exercised.
+ *
+ * **A field the query selects and this fixture omits is worse than silent.**
+ * Apollo treats the result as incomplete and writes nothing to the cache, so the
+ * screen never renders at all and every test that lands on `/models` fails
+ * together — which is how `capabilities` and `pricing.audioPerSecond` took 11
+ * tests down when the audio route added them to the query (SUP-1128). The
+ * component specs passed throughout: their mocks are per-test. Adding a field to
+ * `MODEL_CATALOGUE_QUERY` means adding it here.
  */
 export const CATALOGUE_DATA = {
   models: [
@@ -160,10 +168,11 @@ export const CATALOGUE_DATA = {
       slug: 'meta/llama-3.3-70b-instruct:tdx',
       name: 'Llama 3.3 70B Instruct',
       contextLength: 128_000,
+      capabilities: ['CHAT', 'COMPLETIONS', 'TOOLS', 'STREAMING'],
       tee: 'Intel TDX (GCP)',
       origin: 'CONFIG',
       available: true,
-      pricing: { __typename: 'Pricing', promptPer1m: '280000', completionPer1m: '420000' },
+      pricing: { __typename: 'Pricing', promptPer1m: '280000', completionPer1m: '420000', audioPerSecond: null },
       endpoint: ENDPOINTS[0],
       externalUpstream: null,
     },
@@ -173,10 +182,11 @@ export const CATALOGUE_DATA = {
       slug: 'deepseek/deepseek-v3:tdx',
       name: 'DeepSeek-V3',
       contextLength: 64_000,
+      capabilities: ['CHAT', 'COMPLETIONS', 'TOOLS', 'STREAMING'],
       tee: 'AMD SEV-SNP (Azure)',
       origin: 'CONFIG',
       available: true,
-      pricing: { __typename: 'Pricing', promptPer1m: '310000', completionPer1m: '620000' },
+      pricing: { __typename: 'Pricing', promptPer1m: '310000', completionPer1m: '620000', audioPerSecond: null },
       endpoint: ENDPOINTS[1],
       externalUpstream: null,
     },
@@ -186,12 +196,13 @@ export const CATALOGUE_DATA = {
       slug: 'alibaba/qwen2.5-72b-instruct:snp',
       name: 'Qwen2.5 72B Instruct',
       contextLength: 128_000,
+      capabilities: ['CHAT', 'COMPLETIONS', 'TOOLS', 'STREAMING'],
       // Its endpoint has published nothing, so no evidence names a TEE for it —
       // and there is no declared label to print instead (SUP-260).
       tee: null,
       origin: 'CONFIG',
       available: true,
-      pricing: { __typename: 'Pricing', promptPer1m: '240000', completionPer1m: '360000' },
+      pricing: { __typename: 'Pricing', promptPer1m: '240000', completionPer1m: '360000', audioPerSecond: null },
       endpoint: ENDPOINTS[2],
       externalUpstream: null,
     },
@@ -201,10 +212,18 @@ export const CATALOGUE_DATA = {
 /** An upstream in someone else's deployment, verified by this router (ADR-008). */
 export const UPSTREAM_HOST = 'llama-33-70b.partner.example';
 
+/** The speech-to-text model's public id, asserted in the browser (SUP-1128). */
+export const TRANSCRIPTION_MODEL_ID = 'openai/whisper-large-v3-turbo:snp';
+
 /**
  * The catalogue with an external row in it, for the one property a component
  * test cannot show as convincingly: both vocabularies rendered into the same
  * table by a real browser, each in its own cell.
+ *
+ * It carries the speech-to-text row for the same reason: a model metered per
+ * second of audio has no context window and no per-token price, and the three
+ * cells that go quiet plus the badge and the `Audio /sec` column that appear are
+ * a layout claim a component test asserts but does not *show* (SUP-1128).
  */
 export const MIXED_CATALOGUE_DATA = {
   models: [
@@ -215,13 +234,14 @@ export const MIXED_CATALOGUE_DATA = {
       slug: 'partner/llama-3.3-70b:snp',
       name: 'Llama 3.3 70B (partner)',
       contextLength: 128_000,
+      capabilities: ['CHAT', 'COMPLETIONS', 'TOOLS', 'STREAMING'],
       // Null, not a borrowed label: this router reads no evidence for another
       // deployment's hardware, and a measurement admits a cloud rather than
       // naming its silicon.
       tee: null,
       origin: 'EXTERNAL',
       available: true,
-      pricing: { __typename: 'Pricing', promptPer1m: '400000', completionPer1m: '800000' },
+      pricing: { __typename: 'Pricing', promptPer1m: '400000', completionPer1m: '800000', audioPerSecond: null },
       endpoint: null,
       externalUpstream: {
         __typename: 'ExternalUpstream',
@@ -231,6 +251,34 @@ export const MIXED_CATALOGUE_DATA = {
         status: 'VERIFIED_BY_THIS_ROUTER',
         lastCheckedAt: '2026-10-06T11:58:00.000Z',
         measurementSeen: 'a'.repeat(64),
+        evidenceDigestSeen: 'sha256/Qd4sB7nR1wYvT9xQmL2aZc3Ef5JhUpGi7NrXoVeSbAo',
+        evidenceDigestSeenHex: UPSTREAM_DIGEST_HEX,
+      },
+    },
+    {
+      __typename: 'Model',
+      id: TRANSCRIPTION_MODEL_ID,
+      slug: TRANSCRIPTION_MODEL_ID,
+      name: 'Whisper large-v3-turbo',
+      // No text window: the API reports `context_length: null` on `/v1/models`
+      // and the console renders an em dash rather than a window of zero tokens.
+      contextLength: 0,
+      capabilities: ['TRANSCRIPTION'],
+      tee: null,
+      origin: 'EXTERNAL',
+      available: true,
+      // Micro-USD per *second* of audio, and nothing per million tokens: there
+      // are no tokens on this route to price.
+      pricing: { __typename: 'Pricing', promptPer1m: '0', completionPer1m: '0', audioPerSecond: '100' },
+      endpoint: null,
+      externalUpstream: {
+        __typename: 'ExternalUpstream',
+        id: 'ext-2',
+        name: 'whisper-cloud',
+        hostname: 'whisper-cloud.swarm.superprotocol.dev',
+        status: 'VERIFIED_BY_THIS_ROUTER',
+        lastCheckedAt: '2026-10-06T11:58:00.000Z',
+        measurementSeen: 'b'.repeat(64),
         evidenceDigestSeen: 'sha256/Qd4sB7nR1wYvT9xQmL2aZc3Ef5JhUpGi7NrXoVeSbAo',
         evidenceDigestSeenHex: UPSTREAM_DIGEST_HEX,
       },
