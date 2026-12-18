@@ -129,6 +129,18 @@ export interface GatewayContext {
    * serialise JSON as it always has.
    */
   upload: AudioUpload | null;
+  /**
+   * How long the upload says it is, read from its container header on the way in
+   * — the per-second meter's fallback for an upstream that answered without a
+   * `duration` (SUP-1128). Null on every other route, and null for an upload
+   * whose container this router does not read.
+   *
+   * Taken at admission rather than where the meter needs it, because {@link
+   * upload} is released as soon as the upstream's copy of the bytes exists: two
+   * live copies of a 25 MiB file for the length of a transcription is what made
+   * concurrent in-contract uploads an `OOMKill` (SUP-1142).
+   */
+  uploadAudioSeconds: number | null;
   stream: boolean;
   /**
    * The upstream path this request is forwarded to. Normally

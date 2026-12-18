@@ -314,6 +314,18 @@ the answer is `413 request_too_large` naming the ceiling, with no generation row
 with more than 64 parts. A form with no `file` part is `400 missing_field` with `param: "file"`, refused
 here rather than forwarded — nothing is sent upstream and no generation row is written.
 
+**Capacity.** An upload is buffered whole and stays buffered until the upstream answers, so the router
+also bounds how much uploaded audio one process may hold *at once*
+(`server.maxConcurrentUploadBytes`, 64 MiB by default). An upload that does not fit is answered
+`503 upload_capacity` with `Retry-After: 1`, before its body is read, and no generation row is written;
+a request already in flight is unaffected. It is not a rate limit — nothing about the key is at fault and
+no part of its budget was spent — and it is not a ceiling on one upload: an otherwise idle process serves
+an upload of any in-contract size whatever the figure says. What it replaces is the process being
+`OOMKill`ed by concurrent in-contract uploads, which answered *every* caller with the ingress's own HTML
+error page until the container came back (SUP-1142). Because the route is the only `/v1` body that is not
+JSON, it is also the only one whose `401` is decided before the body is read: a request with no bearer
+credential at all is refused without being buffered.
+
 **Metering.** Seconds of audio, not tokens: `audio_seconds × pricing.audio_per_second_micros`, rounded up
 once to the next micro-USD (see **Metering** below). The seconds are the upstream's own
 `verbose_json.duration` whenever it reports one. When it does not, the router reads the duration out of
@@ -656,6 +668,7 @@ OpenAI shape, always JSON, always `Content-Type: application/json`:
 | 429 | `rate_limit_error` | `rate_limit_exceeded` (+ `Retry-After`, `X-RateLimit-Limit/Remaining/Reset`) |
 | 502 | `upstream_error` | `backend_unavailable`, `backend_error` |
 | 503 | `gatekeeper_error` | `attestation_failed`, `attestation_revoked` — see below |
+| 503 | `server_error` | `upload_capacity` (+ `Retry-After`) — the audio route only, see below |
 | 504 | `upstream_error` | `upstream_timeout` |
 | 500 | `server_error` | `internal` |
 
@@ -665,6 +678,12 @@ megabytes of JSON, and a client that trusts the advertised figure has to be able
 ceiling the answer is `413 request_too_large`, and its message names the ceiling — the only way a client
 learns a deployment's value. `POST /v1/audio/transcriptions` has a ceiling of its own, a fixed **25 MiB**,
 because what it carries is a file rather than a prompt sized against a context window.
+
+`upload_capacity` is the transcription route's own 503 and the only one on this surface that is not a
+gatekeeper refusal: the process is already holding as much uploaded audio as
+`server.maxConcurrentUploadBytes` allows, so this request was not read. It carries `Retry-After: 1`,
+which with the status is what makes an OpenAI-compatible SDK wait and send it again rather than surface
+an outage — see **Limits** under the transcription route.
 
 `invalid_multipart` is the transcription route's own 400 and the one body shape under `/v1` that is not
 JSON: a form with no boundary, a body that ends inside a part, more than 64 parts. Its own code rather
