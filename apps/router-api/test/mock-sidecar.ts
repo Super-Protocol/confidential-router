@@ -93,6 +93,11 @@ function isJson(contentType: string | undefined): boolean {
  * Deliberately crude — this is a mock, and what it imitates is an upstream that
  * takes the field at face value.
  */
+function streamRequested(raw: Buffer): boolean {
+  const match = /name="stream"\r\n\r\n([^\r]*)\r\n/.exec(raw.toString('latin1'));
+  return match !== null && !['', 'false', '0'].includes(match[1].trim().toLowerCase());
+}
+
 /** The answer itself, split out so a delayed one is the same bytes as a prompt one. */
 function answerTranscription(raw: Buffer, body: Record<string, unknown>, response: ServerResponse): void {
   if (streamRequested(raw)) {
@@ -103,11 +108,6 @@ function answerTranscription(raw: Buffer, body: Record<string, unknown>, respons
   }
   response.writeHead(200, { 'content-type': 'application/json', 'x-gatekeeper-verdict': 'allow' });
   response.end(JSON.stringify(body));
-}
-
-function streamRequested(raw: Buffer): boolean {
-  const match = /name="stream"\r\n\r\n([^\r]*)\r\n/.exec(raw.toString('latin1'));
-  return match !== null && !['', 'false', '0'].includes(match[1].trim().toLowerCase());
 }
 
 export class MockEgressSidecar {

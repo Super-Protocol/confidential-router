@@ -68,9 +68,9 @@ export function assertTranscribableLength(audioSeconds: number | null, limits: T
     return;
   }
   throw openAiErrors.audioTooLong(
-    `This router transcribes at most ${describeAudioSeconds(limits.maxAudioSeconds)} of audio in one request, ` +
-      `and this upload is ${describeAudioSeconds(audioSeconds)} long. Nothing was sent to the model. Split the ` +
-      'recording and transcribe it in parts.',
+    `This router transcribes at most ${describeLimit(limits.maxAudioSeconds)} of audio in one request, and this ` +
+      `upload is ${describeUpload(audioSeconds)} long. Nothing was sent to the model. Split the recording and ` +
+      'transcribe it in parts.',
   );
 }
 
@@ -119,28 +119,37 @@ export function transcriptionTimeoutMessage(
   modelId: string,
 ): string {
   const { audioSeconds, deadlineMs, limits } = input;
-  const subject = audioSeconds === null ? 'this upload' : `${describeAudioSeconds(audioSeconds)} of audio`;
+  const subject = audioSeconds === null ? 'this upload' : `${describeUpload(audioSeconds)} of audio`;
   return (
     `The endpoint serving model "${modelId}" did not finish transcribing ${subject} within ` +
-    `${Math.round(deadlineMs / 1000)}s. This router transcribes at most ` +
-    `${describeAudioSeconds(limits.maxAudioSeconds)} of audio in one request; a shorter recording, or the same one ` +
-    'split into parts, is the request to retry.'
+    `${Math.round(deadlineMs / 1000)} s. This router transcribes at most ` +
+    `${describeLimit(limits.maxAudioSeconds)} of audio in one request; a shorter recording, or the same one split ` +
+    'into parts, is the request to retry.'
   );
 }
 
 /**
- * A duration as a caller thinks about a recording: `90 seconds`, `5 minutes`,
- * `7.5 minutes`.
+ * The configured ceiling, in seconds and — above two minutes — with the gloss a
+ * caller actually thinks in: `300 s (5 minutes)`.
  *
- * Minutes above two of them, because the ceiling a deployment configures is a
- * round number of minutes and "300 seconds" is the one spelling of it nobody
- * compares against their own file.
+ * Seconds first because that is the unit the refusal compares in and the unit
+ * `max_audio_seconds` publishes; the gloss because a deployment configures a round
+ * number of minutes and "300 s" alone is the spelling nobody compares against
+ * their own recording.
  */
-function describeAudioSeconds(seconds: number): string {
-  const whole = Math.round(seconds);
-  if (whole < 120) {
-    return `${whole} ${whole === 1 ? 'second' : 'seconds'}`;
+function describeLimit(seconds: number): string {
+  if (seconds < 120) {
+    return `${seconds} s`;
   }
-  const minutes = whole / 60;
-  return `${Number.isInteger(minutes) ? minutes : minutes.toFixed(1)} minutes`;
+  const minutes = seconds / 60;
+  return `${seconds} s (${Number.isInteger(minutes) ? minutes : minutes.toFixed(1)} minutes)`;
+}
+
+/**
+ * The upload's own duration, in the same unit and **never rounded to the
+ * ceiling's value**: a 300.4 s recording refused against a 300 s limit has to read
+ * as longer than it, or the refusal reads as a contradiction.
+ */
+function describeUpload(seconds: number): string {
+  return `${Number.isInteger(seconds) ? seconds : Number(seconds.toFixed(3))} s`;
 }

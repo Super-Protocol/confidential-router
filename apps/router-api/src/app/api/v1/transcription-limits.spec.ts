@@ -26,7 +26,7 @@ describe('the ceiling on one recording', () => {
     expect(() => assertTranscribableLength(0.4, LIMITS)).not.toThrow();
   });
 
-  it('refuses a longer recording as a 400 the client can act on, naming the limit in minutes', () => {
+  it('refuses a longer recording as a 400 the client can act on, naming the limit', () => {
     let refusal: OpenAiApiError | null = null;
     try {
       assertTranscribableLength(820, LIMITS);
@@ -39,11 +39,28 @@ describe('the ceiling on one recording', () => {
     expect(refusal?.status).toBe(400);
     expect(refusal?.code).toBe('audio_too_long');
     expect(refusal?.param).toBe('file');
-    expect(refusal?.message).toContain('5 minutes');
-    expect(refusal?.message).toContain('13.7 minutes');
+    expect(refusal?.message).toContain('at most 300 s (5 minutes)');
+    expect(refusal?.message).toContain('820 s');
     // The sentence the issue asked for: what the router does, not what the
     // backend failed to do.
     expect(refusal?.message).toMatch(/Nothing was sent to the model/);
+  });
+
+  /**
+   * The figures are compared in seconds, so they are printed in seconds: rounding
+   * 300.4 s to "5 minutes" against a ceiling of "5 minutes" would read as a
+   * refusal contradicting itself.
+   */
+  it('prints a recording just over the ceiling as longer than it', () => {
+    let refusal: OpenAiApiError | null = null;
+    try {
+      assertTranscribableLength(300.4, LIMITS);
+    } catch (error) {
+      refusal = error as OpenAiApiError;
+    }
+
+    expect(refusal?.message).toContain('at most 300 s');
+    expect(refusal?.message).toContain('300.4 s');
   });
 
   /**
@@ -104,9 +121,9 @@ describe('what a transcription that does run out of deadline says', () => {
     );
 
     expect(message).toContain('openai/whisper-large-v3-turbo:snp');
-    expect(message).toContain('4.8 minutes of audio');
-    expect(message).toContain('330s');
-    expect(message).toContain('at most 5 minutes');
+    expect(message).toContain('290 s of audio');
+    expect(message).toContain('within 330 s');
+    expect(message).toContain('at most 300 s (5 minutes)');
     // The generic wording is what SUP-1143 is about: a route answered in one body
     // has no "started answering" to miss.
     expect(message).not.toContain('did not start answering');

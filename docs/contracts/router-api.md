@@ -341,11 +341,22 @@ together may not promise a request longer than an hour — the boot refuses that
 front of this deployment would hold the connection.
 
 The audio's duration is read from the upload's container header, the same read the meter falls back on
-(**Metering** below). A container this router has no reader for is **served**, not refused: it gets the
-deadline the declared ceiling would need, which is the most this route ever waits. A deadline that does
+(**Metering** below) — WAV, MP3, Ogg/Opus, FLAC and MP4/M4A. A container this router has no reader for,
+WebM among them, is **served**, not refused: turning a reader gap into a 400 would refuse uploads this
+route handles today. Such a request gets the deadline the declared ceiling would need, which is the most
+this route ever waits — so `maxAudioSeconds` is enforced at admission for every format the router can
+measure, and for the rest it is the deadline rather than a refusal that bounds the request. A long
+recording in an unreadable container therefore still ends in `504 upstream_timeout`, with a message that
+names the ceiling. A deadline that does
 expire answers `504 upstream_timeout` whose message names this router's own limit and what was uploaded,
 rather than a backend that "did not start answering" — a true sentence about a chat completion and a
 misleading one about a route whose answer is a single body.
+
+A caller that hangs up mid-transcription is not watched, exactly as on the other route that answers one
+body: the request is finished and metered, because the decode happened whether or not anyone is left to
+read it — `aborted` is defined in streaming terms. The longer deadline means the upload is held for longer when
+that happens, which is why this ceiling and `router-api`'s own resource limits are decided together
+(SUP-1142).
 
 A body that is not `multipart/form-data`, or whose parts this router cannot read, is
 `400 invalid_multipart`; so is a form with more than 64 parts. A form with no `file` part is
@@ -408,10 +419,9 @@ model as `["embeddings"]` — no streaming, which that route never does — and 
 beside the two per-million fields; on a model that serves no audio route the audio field is **absent**
 rather than zero, for the same reason `endpoint.tee` is omitted rather than blank. Such a model also
 carries **`max_audio_seconds`** — what `context_length` is for a text model, in the unit this route is
-metered and bounded in: the longest recording one request may carry
-(`transcription.maxAudioSeconds`, and the figure the route enforces at admission). It is published
-because the alternative is the one SUP-1143 found: a client learning the real ceiling from a `504` it
-cannot act on. The admission gate and this list read
+metered and bounded in: the longest recording one request may carry (`transcription.maxAudioSeconds`,
+refused at admission for every container whose duration the router can read). It is published because the
+alternative is the one SUP-1143 found: a client learning the real ceiling from a `504` it cannot act on. The admission gate and this list read
 the same function, so a route is accepted **exactly** when it is listed; `test/v1-completions.e2e.spec.ts`
 asserts that over HTTP for every declarable shape. The declared list stays visible to operators as
 `ExternalEndpointModel.capabilities` / `RouteCapability` in the console schema.

@@ -422,8 +422,8 @@ describe('what the route refuses', () => {
       code: 'audio_too_long',
       param: 'file',
     });
-    expect(response.body.error.message).toContain('60 seconds');
-    expect(response.body.error.message).toContain('90 seconds');
+    expect(response.body.error.message).toContain('at most 60 s');
+    expect(response.body.error.message).toContain('90 s long');
     // The whole point of refusing at admission: no round trip, no rate-limit
     // slot, no metering row, nothing debited.
     expect(sidecar.requests).toEqual([]);
@@ -485,7 +485,7 @@ describe('the deadline a transcription is given', () => {
 
     expect(response.body.error).toMatchObject({ type: 'upstream_error', code: 'upstream_timeout' });
     expect(response.body.error.message).toContain('did not finish transcribing');
-    expect(response.body.error.message).toContain('at most 60 seconds');
+    expect(response.body.error.message).toContain('at most 60 s');
     expect(response.body.error.message).not.toContain('did not start answering');
     expect((await generations())[0].status).toBe('error');
   }, 20_000);
