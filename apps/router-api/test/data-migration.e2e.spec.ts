@@ -52,6 +52,17 @@ const carriedKey = (workspaceId: string): RegExp => new RegExp(`^carried-usage:\
 const SEALED_UPSTREAM_KEY = 'v1.sealed-upstream-key-ciphertext';
 const UPSTREAM_MODEL_ID = 'partner/qwen-3-32b';
 const UPSTREAM_PROMPT_MICROS = 900_000;
+/**
+ * The audio unit on the same model (SUP-1128).
+ *
+ * On the existing upstream row rather than on a second one, because the question
+ * this fixture answers is whether the *column* survives a round trip — and a
+ * model that serves both a chat route and the audio one is a real registration,
+ * not a contrivance. What is not in the bundle disappears on the next rebuild,
+ * in silence, which is why a new price column gets an assertion rather than a
+ * reading of the export code.
+ */
+const UPSTREAM_AUDIO_MICROS = 1_200;
 const KEY_LIMIT_MICROS = 5_000_000;
 
 const ISSUE = `
@@ -282,9 +293,10 @@ async function usedDeployment(): Promise<Used> {
     endpointId: null,
     externalEndpointId: upstreamId,
     contextLength: 32_768,
-    capabilities: ['chat'],
+    capabilities: ['chat', 'transcription'],
     promptPer1mMicros: UPSTREAM_PROMPT_MICROS,
     completionPer1mMicros: 1_800_000,
+    audioPerSecondMicros: UPSTREAM_AUDIO_MICROS,
     enabled: true,
     updatedAt: new Date(),
   });
@@ -463,6 +475,14 @@ describe('deployment export', () => {
     expect(bundle.data.externalEndpoints[0]).toMatchObject({
       name: 'partner-cloud',
       pinnedEvidenceDigest: 'sha256/approved-deployment',
+    });
+    // Every price the catalogue holds, the per-second audio one included: a
+    // column the bundle omits is a column the next rebuild loses (SUP-1128).
+    expect(bundle.data.externalEndpoints[0]?.models[0]).toMatchObject({
+      id: UPSTREAM_MODEL_ID,
+      capabilities: ['chat', 'transcription'],
+      promptPer1mMicros: String(UPSTREAM_PROMPT_MICROS),
+      audioPerSecondMicros: String(UPSTREAM_AUDIO_MICROS),
     });
   });
 
@@ -646,6 +666,14 @@ describe('deployment import', () => {
       pinnedEvidenceDigest: 'sha256/approved-deployment',
     });
     expect(report.notes.join(' ')).toContain('without an upstream API key');
+
+    // …and its catalogue arrived whole, per-second price and audio capability
+    // included, so a transcription costs here what it cost there (SUP-1128).
+    expect(await target.getRepository(Model).findOneByOrFail({ id: UPSTREAM_MODEL_ID })).toMatchObject({
+      capabilities: ['chat', 'transcription'],
+      promptPer1mMicros: UPSTREAM_PROMPT_MICROS,
+      audioPerSecondMicros: UPSTREAM_AUDIO_MICROS,
+    });
 
     // An imported account carries no credential of any kind — and there is no
     // password for anyone to have set on it in the meantime (SUP-269). Its owner
@@ -1121,6 +1149,7 @@ describe('deployment import', () => {
     // The price followed; the operator's own switch and sealed key did not move.
     expect(await target.getRepository(Model).findOneByOrFail({ id: UPSTREAM_MODEL_ID })).toMatchObject({
       promptPer1mMicros: UPSTREAM_PROMPT_MICROS * 2,
+      audioPerSecondMicros: UPSTREAM_AUDIO_MICROS,
       externalEndpointId: (await target.getRepository(ExternalEndpoint).findOneByOrFail({ name: 'partner-cloud' })).id,
     });
     expect(await target.getRepository(ExternalEndpoint).findOneByOrFail({ name: 'partner-cloud' })).toMatchObject({

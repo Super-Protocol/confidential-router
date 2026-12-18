@@ -13,6 +13,8 @@ const FILLED: EndpointFormValues = {
       contextLength: '131072',
       promptPer1m: '0.60',
       completionPer1m: '0.90',
+      transcription: false,
+      audioPerSecond: '',
     },
   ],
 };
@@ -38,6 +40,23 @@ describe('validateEndpointForm', () => {
         'name',
       ].sort(),
     );
+  });
+
+  /**
+   * A speech model asks for its own price and not for the two it has no use for
+   * (SUP-1128): requiring a context length here would make the operator invent
+   * a window for a route that has none.
+   */
+  it('asks a speech-to-text row for a per-second price instead of a window and token prices', () => {
+    const errors = validateEndpointForm({
+      ...EMPTY_ENDPOINT_FORM,
+      models: [{ ...EMPTY_ENDPOINT_FORM.models[0], transcription: true }],
+    });
+
+    expect(Object.keys(errors)).toContain('models.0.audioPerSecond');
+    expect(Object.keys(errors)).not.toContain('models.0.contextLength');
+    expect(Object.keys(errors)).not.toContain('models.0.promptPer1m');
+    expect(Object.keys(errors)).not.toContain('models.0.completionPer1m');
   });
 
   /**
@@ -114,6 +133,9 @@ describe('toRegisterInput', () => {
           contextLength: 131072,
           promptPer1mMicros: '600000',
           completionPer1mMicros: '1000000',
+          // Stated as zero rather than omitted: a chat model costs nothing on the
+          // audio route, and the API's own default says the same (SUP-1128).
+          audioPerSecondMicros: '0',
         },
       ],
     });
@@ -126,5 +148,34 @@ describe('toRegisterInput', () => {
    */
   it('sends the key exactly as typed', () => {
     expect(toRegisterInput({ ...FILLED, apiKey: ' sk-up-padded ' }).apiKey).toBe(' sk-up-padded ');
+  });
+
+  /**
+   * A speech model, which is priced and shaped differently (SUP-1128): one price
+   * per second, no context window, and `TRANSCRIPTION` declared — because
+   * nothing infers it.
+   */
+  it('registers a speech-to-text model with its per-second price and its capability', () => {
+    const input = toRegisterInput({
+      ...FILLED,
+      models: [
+        {
+          ...FILLED.models[0],
+          transcription: true,
+          audioPerSecond: '0.0001',
+          contextLength: '',
+          promptPer1m: '',
+          completionPer1m: '',
+        },
+      ],
+    });
+
+    expect(input.models[0]).toMatchObject({
+      capabilities: ['TRANSCRIPTION'],
+      contextLength: 0,
+      promptPer1mMicros: '0',
+      completionPer1mMicros: '0',
+      audioPerSecondMicros: '100',
+    });
   });
 });

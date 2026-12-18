@@ -12,7 +12,8 @@ import {
   INVITE_CODES_IMPORT_PATH,
   MAX_INVITE_CODES_CSV_BYTES,
 } from './api/invite-codes/invite-codes-csv.controller.js';
-import { V1_BASE_PATH } from './api/v1/gateway.types.js';
+import { MAX_AUDIO_UPLOAD_BYTES } from './api/v1/audio-upload.js';
+import { V1_BASE_PATH, V1_TRANSCRIPTIONS_PATH } from './api/v1/gateway.types.js';
 import { jsonErrorMiddleware } from './api/v1/openai-exception.filter.js';
 import { AUTH_BASE_PATH, AuthService } from './auth/index.js';
 import { STRIPE_WEBHOOK_PATH } from './billing/index.js';
@@ -123,6 +124,13 @@ export function configureApp(app: NestExpressApplication, config: ConfigType<typ
     INVITE_CODES_IMPORT_PATH,
     express.text({ type: INVITE_CODES_CSV_CONTENT_TYPE, limit: MAX_INVITE_CODES_CSV_BYTES }),
   );
+  // The transcription upload is the one `/v1` body that is not JSON (SUP-1128):
+  // `multipart/form-data` of up to 25 MiB, handed to the gateway as the bytes the
+  // client sent so the audio part can be forwarded without a decode. Mounted
+  // before the `/v1` JSON parser, which then finds the body already parsed and
+  // leaves it alone; a `413` here reaches the client through
+  // `jsonErrorMiddleware` in the OpenAI shape, like any other over-ceiling body.
+  app.use(V1_TRANSCRIPTIONS_PATH, express.raw({ type: 'multipart/form-data', limit: MAX_AUDIO_UPLOAD_BYTES }));
   // `/v1` is parsed first, under its own limit: an inference request carries a
   // prompt sized against the context window the catalogue advertises, which is
   // megabytes where a console mutation is kilobytes (SUP-339). Mounted before the

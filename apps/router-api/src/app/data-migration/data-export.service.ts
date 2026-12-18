@@ -264,6 +264,7 @@ export class DataExportService {
             capabilities: model.capabilities,
             promptPer1mMicros: microsOf(model.promptPer1mMicros),
             completionPer1mMicros: microsOf(model.completionPer1mMicros),
+            audioPerSecondMicros: microsOf(model.audioPerSecondMicros),
             enabled: model.enabled,
           })),
       })),

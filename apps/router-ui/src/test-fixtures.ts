@@ -4,6 +4,7 @@ import type {
   EndpointEvidenceFieldsFragment,
   EvidenceSnapshotFieldsFragment,
   ExternalUpstreamFieldsFragment,
+  ModelCapability,
   ModelCatalogueQuery,
   OverviewQuery,
 } from './generated/graphql';
@@ -350,7 +351,8 @@ export function configModel(
     tee: 'Intel TDX (GCP)',
     origin: 'CONFIG' as const,
     available: true,
-    pricing: typed('Pricing', { promptPer1m: '280000', completionPer1m: '420000' }),
+    capabilities: ['CHAT', 'COMPLETIONS', 'TOOLS', 'STREAMING'] satisfies ModelCapability[],
+    pricing: typed('Pricing', { promptPer1m: '280000', completionPer1m: '420000', audioPerSecond: null }),
     endpoint: publishedEndpoint(),
     externalUpstream: null,
     ...overrides,
@@ -392,7 +394,8 @@ export function externalModel(overrides: Partial<CatalogueModelFixture> = {}): C
     tee: null,
     origin: 'EXTERNAL' as const,
     available: true,
-    pricing: typed('Pricing', { promptPer1m: '400000', completionPer1m: '800000' }),
+    capabilities: ['CHAT', 'COMPLETIONS', 'TOOLS', 'STREAMING'] satisfies ModelCapability[],
+    pricing: typed('Pricing', { promptPer1m: '400000', completionPer1m: '800000', audioPerSecond: null }),
     endpoint: null,
     externalUpstream: verifiedUpstream(),
     ...overrides,
@@ -408,12 +411,34 @@ export function catalogueData(overrides: Partial<ModelCatalogueQuery> = {}): Mod
         name: 'Qwen2.5 72B Instruct',
         // Its endpoint has published nothing, so no evidence names a TEE.
         tee: null,
-        pricing: typed('Pricing', { promptPer1m: '240000', completionPer1m: '360000' }),
+        pricing: typed('Pricing', { promptPer1m: '240000', completionPer1m: '360000', audioPerSecond: null }),
         endpoint: unpublishedEndpoint(),
       }),
     ],
     ...overrides,
   };
+}
+
+/**
+ * A speech-to-text model: no context window, no per-token price, one price per
+ * second of audio (SUP-1128).
+ */
+export function transcriptionModel(overrides: Partial<CatalogueModelFixture> = {}): CatalogueModelFixture {
+  const id = overrides.id ?? 'openai/whisper-large-v3-turbo:snp';
+  return typed('Model', {
+    id,
+    slug: id,
+    name: 'Whisper large-v3-turbo',
+    contextLength: 0,
+    capabilities: ['TRANSCRIPTION'] satisfies ModelCapability[],
+    tee: null,
+    origin: 'EXTERNAL' as const,
+    available: true,
+    pricing: typed('Pricing', { promptPer1m: '0', completionPer1m: '0', audioPerSecond: '100' }),
+    endpoint: null,
+    externalUpstream: verifiedUpstream(),
+    ...overrides,
+  });
 }
 
 /** The hostname the attestation fixtures describe. */

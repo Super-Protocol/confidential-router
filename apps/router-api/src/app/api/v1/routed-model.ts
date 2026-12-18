@@ -20,6 +20,7 @@ export function routedConfigModel(model: CatalogModel): RoutedModel {
     capabilities: model.capabilities,
     promptPer1mMicros: model.promptPer1mMicros,
     completionPer1mMicros: model.completionPer1mMicros,
+    audioPerSecondMicros: model.audioPerSecondMicros,
     origin: 'config',
     endpoint: {
       id: model.endpoint.id,
@@ -40,6 +41,7 @@ export function routedExternalModel(model: ExternalCatalogModel): RoutedModel {
     capabilities: model.capabilities,
     promptPer1mMicros: model.promptPer1mMicros,
     completionPer1mMicros: model.completionPer1mMicros,
+    audioPerSecondMicros: model.audioPerSecondMicros,
     origin: 'external',
     endpoint: {
       id: model.endpoint.id,

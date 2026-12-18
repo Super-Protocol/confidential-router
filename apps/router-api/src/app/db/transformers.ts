@@ -30,6 +30,27 @@ export const BigIntNumberTransformer: ValueTransformer = {
 };
 
 /**
+ * A `bigint` counter whose absence means zero rather than NULL.
+ *
+ * {@link BigIntNumberTransformer} maps an omitted value to `null`, which TypeORM
+ * then writes as an explicit NULL — so a `NOT NULL … DEFAULT 0` column can only
+ * be written by code that names it, and a row built without it fails the
+ * constraint instead of taking the default. That is the right behaviour for a
+ * column where a missing value is a bug (a frozen price on a generation, say),
+ * and the wrong one for a column added later whose zero *is* its answer for
+ * every row written before it existed.
+ *
+ * `generations.audioPerSecondMicros` and `models.audioPerSecondMicros` are the
+ * second kind (SUP-1128): a model that serves no audio route costs nothing on
+ * one, which is a fact rather than an absence, and the database default already
+ * says so for every row the migration backfilled.
+ */
+export const BigIntZeroTransformer: ValueTransformer = {
+  to: (value?: number | null): number => value ?? 0,
+  from: (value?: string | number | null): number => (value === null || value === undefined ? 0 : Number(value)),
+};
+
+/**
  * Read-only mapping of a timestamp column that Better Auth owns and whose
  * physical type therefore differs per database (`date` under SQLite, `timestamp`
  * under PostgreSQL). Accepts whatever the driver returns.

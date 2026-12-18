@@ -340,6 +340,9 @@ export async function relayStream(input: StreamRelayInput): Promise<GenerationOu
   };
   return {
     ...counts,
+    // Never a streamed route: `/v1/audio/transcriptions` is synchronous, so a
+    // relayed generation has no audio to meter (SUP-1128).
+    audioSeconds: 0,
     status: meteredStatus,
     errorCode,
     finishReason,

@@ -103,6 +103,7 @@ function model(
     capabilities: ['chat'],
     promptPer1mMicros: '1000000',
     completionPer1mMicros: '2000000',
+    audioPerSecondMicros: '0',
     enabled: true,
     ...extra,
   };
@@ -301,6 +302,7 @@ function localModelOf(
     capabilities: row.capabilities,
     promptPer1mMicros: row.promptPer1mMicros,
     completionPer1mMicros: row.completionPer1mMicros,
+    audioPerSecondMicros: row.audioPerSecondMicros,
     ...extra,
   };
 }

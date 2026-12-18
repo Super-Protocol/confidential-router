@@ -38,4 +38,18 @@ export class GatewayController {
   async embeddings(@Req() request: ApiKeyRequest, @Res() response: Response): Promise<void> {
     await this.gateway.handle(request, response, 'embeddings');
   }
+
+  /**
+   * The one route under `/v1` whose request is not JSON: a `multipart/form-data`
+   * upload of up to 25 MiB (SUP-1128).
+   *
+   * `configureApp` gives this path `express.raw` ahead of the `/v1` JSON parser,
+   * so `request.body` arrives here as the bytes the client sent and the gateway
+   * re-emits them with two fields rewritten. Synchronous only — no streaming —
+   * and `POST /v1/audio/translations` is not served.
+   */
+  @Post('audio/transcriptions')
+  async transcriptions(@Req() request: ApiKeyRequest, @Res() response: Response): Promise<void> {
+    await this.gateway.handle(request, response, 'transcription');
+  }
 }

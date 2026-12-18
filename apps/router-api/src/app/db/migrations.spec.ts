@@ -147,10 +147,24 @@ async function insertEvent(dataSource: DataSource, endpointId: string, reason: s
  * characters, which is why it truncates before it alters — without that, undoing
  * this migration on a live database fails on the data it is about.
  */
+/**
+ * Back past SUP-1128's additive audio columns, so the migration the helpers
+ * below are about is the next `down` to run.
+ *
+ * SUP-243's column retype was the last migration when these were written and is
+ * now the one before last: a migration is appended, never inserted, so a spec
+ * that asserts about a particular `down` has to say how far down it is. This is
+ * the line a future migration makes one longer.
+ */
+async function undoAudioPricing(dataSource: DataSource): Promise<void> {
+  await dataSource.undoLastMigration({ transaction: 'all' });
+}
+
 async function widensWithoutLosingAReason(dataSource: DataSource): Promise<void> {
   await dataSource.runMigrations({ transaction: 'all' });
   // Back to `varchar(255)`, so the row below is written through the old column
   // and the widening is what has to carry it forward.
+  await undoAudioPricing(dataSource);
   await dataSource.undoLastMigration({ transaction: 'all' });
   const clipped = `${FULL_DENIAL.slice(0, 254)}…`;
   await insertEndpoint(dataSource, 'widened', clipped);
@@ -162,6 +176,7 @@ async function widensWithoutLosingAReason(dataSource: DataSource): Promise<void>
   // column accepts, rather than failing the revert: the row is a projection the
   // next check rewrites.
   await insertEndpoint(dataSource, 'full', FULL_DENIAL);
+  await undoAudioPricing(dataSource);
   await dataSource.undoLastMigration({ transaction: 'all' });
   expect(await reasonOf(dataSource, 'full')).toBe(FULL_DENIAL.slice(0, 255));
   expect(await reasonOf(dataSource, 'widened')).toBe(clipped);
@@ -180,6 +195,7 @@ async function refusesToNarrowTheTimeline(dataSource: DataSource): Promise<void>
   await insertEndpoint(dataSource, 'historic', FULL_DENIAL);
   await insertEvent(dataSource, 'historic', FULL_DENIAL);
 
+  await undoAudioPricing(dataSource);
   await expect(dataSource.undoLastMigration({ transaction: 'all' })).rejects.toThrow(
     /1 timeline entr\(ies\) hold a longer verdict reason/,
   );
@@ -258,10 +274,22 @@ describe('SQLite', () => {
       await dataSource.runMigrations();
       const queryRunner = dataSource.createQueryRunner();
 
-      // SUP-243 widened the two verdict-reason columns to `text`; the first undo
-      // narrows both back and touches nothing else. First because this migration
-      // is numbered last — it was renumbered twice as `main` took six migrations
-      // during review, because a migration is appended, never inserted.
+      // SUP-1128's per-second audio unit is three additive columns across two
+      // tables; the first undo drops exactly those. First because this migration
+      // is numbered last — a migration is appended, never inserted.
+      expect(await queryRunner.hasColumn('models', 'audioPerSecondMicros')).toBe(true);
+      expect(await queryRunner.hasColumn('generations', 'audioSeconds')).toBe(true);
+      expect(await queryRunner.hasColumn('generations', 'audioPerSecondMicros')).toBe(true);
+      await dataSource.undoLastMigration();
+      expect(await queryRunner.hasColumn('models', 'audioPerSecondMicros')).toBe(false);
+      expect(await queryRunner.hasColumn('generations', 'audioSeconds')).toBe(false);
+      expect(await queryRunner.hasColumn('generations', 'audioPerSecondMicros')).toBe(false);
+      // The siblings a SQLite table rebuild must not have taken with it.
+      expect(await queryRunner.hasColumn('models', 'completionPer1mMicros')).toBe(true);
+      expect(await queryRunner.hasColumn('generations', 'completionTokens')).toBe(true);
+
+      // SUP-243 widened the two verdict-reason columns to `text`; the next undo
+      // narrows both back and touches nothing else.
       expect(await columnType(queryRunner, 'external_endpoints', 'lastReason')).toBe('text');
       expect(await columnType(queryRunner, 'external_endpoint_events', 'reason')).toBe('text');
       await dataSource.undoLastMigration();

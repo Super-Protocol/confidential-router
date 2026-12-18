@@ -42,6 +42,7 @@ export const GENERATION_LOG_QUERY = graphql(`
           apiKeyName
           promptTokens
           completionTokens
+          audioSeconds
           costMicros
           latencyMs
           timeToFirstTokenMs

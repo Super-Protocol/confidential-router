@@ -13,6 +13,7 @@ const CONFIG: CatalogModel = {
   capabilities: ['chat'],
   promptPer1mMicros: 280_000,
   completionPer1mMicros: 420_000,
+  audioPerSecondMicros: 0,
   endpoint: {
     id: 'ep-1',
     name: 'llama-33-70b',
@@ -30,6 +31,7 @@ const EXTERNAL: ExternalCatalogModel = {
   capabilities: ['chat', 'completions'],
   promptPer1mMicros: 400_000,
   completionPer1mMicros: 800_000,
+  audioPerSecondMicros: 0,
   endpoint: {
     id: 'xep-1',
     name: 'partner-cloud',
@@ -53,6 +55,7 @@ describe('routedConfigModel', () => {
       capabilities: ['chat'],
       promptPer1mMicros: 280_000,
       completionPer1mMicros: 420_000,
+      audioPerSecondMicros: 0,
       origin: 'config',
       endpoint: { id: 'ep-1', name: 'llama-33-70b', hostname: 'llama.tee.example' },
       external: null,

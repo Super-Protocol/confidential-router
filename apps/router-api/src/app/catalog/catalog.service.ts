@@ -25,6 +25,8 @@ export interface CatalogModel {
   capabilities: ModelCapability[];
   promptPer1mMicros: number;
   completionPer1mMicros: number;
+  /** Micro-USD per second of audio; zero unless the model declares `transcription`. */
+  audioPerSecondMicros: number;
   endpoint: CatalogEndpoint;
   /** When this projection was written; surfaced as OpenAI's `created`. */
   updatedAt: Date;
@@ -140,6 +142,7 @@ export class CatalogService implements OnApplicationBootstrap {
           capabilities: model.capabilities,
           promptPer1mMicros: model.pricing.promptPer1mMicros,
           completionPer1mMicros: model.pricing.completionPer1mMicros,
+          audioPerSecondMicros: model.pricing.audioPerSecondMicros,
           enabled: true,
           updatedAt: now,
         });
@@ -151,6 +154,7 @@ export class CatalogService implements OnApplicationBootstrap {
           capabilities: model.capabilities,
           promptPer1mMicros: model.pricing.promptPer1mMicros,
           completionPer1mMicros: model.pricing.completionPer1mMicros,
+          audioPerSecondMicros: model.pricing.audioPerSecondMicros,
           endpoint,
           updatedAt: now,
         });

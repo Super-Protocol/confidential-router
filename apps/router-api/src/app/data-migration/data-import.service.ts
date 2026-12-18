@@ -253,6 +253,7 @@ export class DataImportService {
           capabilities: true,
           promptPer1mMicros: true,
           completionPer1mMicros: true,
+          audioPerSecondMicros: true,
         },
       }),
       repository(TrustedMeasurement).find({ select: { id: true, measurement: true } }),
@@ -317,6 +318,7 @@ export class DataImportService {
         capabilities: row.capabilities,
         promptPer1mMicros: microsOf(row.promptPer1mMicros),
         completionPer1mMicros: microsOf(row.completionPer1mMicros),
+        audioPerSecondMicros: microsOf(row.audioPerSecondMicros),
       })),
       trustedMeasurements: measurements,
       priorImports: priorImports.map((row) => ({
@@ -472,6 +474,7 @@ export class DataImportService {
         capabilities: model.capabilities,
         promptPer1mMicros: numberOf(model.promptPer1mMicros),
         completionPer1mMicros: numberOf(model.completionPer1mMicros),
+        audioPerSecondMicros: numberOf(model.audioPerSecondMicros),
         enabled: model.enabled,
         updatedAt: now,
       })),
@@ -584,6 +587,7 @@ export class DataImportService {
           capabilities: changes.capabilities,
           promptPer1mMicros: numberOf(changes.promptPer1mMicros),
           completionPer1mMicros: numberOf(changes.completionPer1mMicros),
+          audioPerSecondMicros: numberOf(changes.audioPerSecondMicros),
           updatedAt: now,
         },
       );

@@ -23,6 +23,7 @@ import { EvidenceSnapshotsByIssuedAt1761000000000 } from './1761000000000-Eviden
 import { DataImports1761100000000 } from './1761100000000-DataImports.js';
 import { EvidenceSnapshotHostname1761300000000 } from './1761300000000-EvidenceSnapshotHostname.js';
 import { ExternalEndpointReasonText1761400000000 } from './1761400000000-ExternalEndpointReasonText.js';
+import { AudioTranscriptionPricing1761500000000 } from './1761500000000-AudioTranscriptionPricing.js';
 
 /**
  * Migrations are imported rather than globbed: the production build is a single
@@ -56,4 +57,5 @@ export const MIGRATIONS = [
   DataImports1761100000000,
   EvidenceSnapshotHostname1761300000000,
   ExternalEndpointReasonText1761400000000,
+  AudioTranscriptionPricing1761500000000,
 ];

@@ -2,6 +2,7 @@ import type { AuthenticatedApiKey } from '../../api-keys/index.js';
 import type { GenerationClient, GenerationStatus } from '../../db/entities/generation.entity.js';
 import type { ModelCapability, ModelOrigin } from '../../db/entities/model.entity.js';
 import type { EvidenceCoverage } from '../../metering/evidence-coverage.service.js';
+import type { AudioUpload } from './audio-upload.js';
 
 /**
  * Where the OpenAI-compatible surface lives, as a mount prefix.
@@ -13,13 +14,24 @@ import type { EvidenceCoverage } from '../../metering/evidence-coverage.service.
 export const V1_BASE_PATH = '/v1';
 
 /** Which OpenAI route is being served; decides the upstream path and the shaping. */
-export type RouteKind = 'chat' | 'completions' | 'embeddings';
+export type RouteKind = 'chat' | 'completions' | 'embeddings' | 'transcription';
 
 export const UPSTREAM_PATHS: Record<RouteKind, string> = {
   chat: '/v1/chat/completions',
   completions: '/v1/completions',
   embeddings: '/v1/embeddings',
+  transcription: '/v1/audio/transcriptions',
 };
+
+/**
+ * The transcription route's mount path, shared with `configureApp`.
+ *
+ * It is the one path under `/v1` whose body is not JSON, so the body parser has
+ * to know it by name: `express.raw` for this prefix is mounted ahead of the
+ * `/v1` JSON parser, under its own 25 MiB ceiling (`audio-upload.ts`). Both ends
+ * of that arrangement read this constant rather than a string each.
+ */
+export const V1_TRANSCRIPTIONS_PATH = `${V1_BASE_PATH}/audio/transcriptions`;
 
 /**
  * The endpoint a request is attributed to, as the `/v1` surface reports it.
@@ -76,6 +88,15 @@ export interface RoutedModel {
   capabilities: ModelCapability[];
   promptPer1mMicros: number;
   completionPer1mMicros: number;
+  /**
+   * Micro-USD per second of audio, for the transcription route (SUP-1128).
+   *
+   * A unit of its own rather than minutes mapped into tokens: a transcription
+   * has no tokens to count, and pricing one as though it did would make the
+   * ledger and the console say a number nothing produced. Zero for a model that
+   * serves no audio route, which is every model registered before this field.
+   */
+  audioPerSecondMicros: number;
   origin: ModelOrigin;
   endpoint: RoutedEndpoint;
   /** Set iff `origin === 'external'`. Null is the LiteLLM leg. */
@@ -96,6 +117,18 @@ export interface GatewayContext {
    * request ({@link bridged}) — the chat body translated from it. Never stored.
    */
   body: Record<string, unknown>;
+  /**
+   * The multipart upload behind a `transcription` request, or null on every
+   * other route.
+   *
+   * Carried beside {@link body} rather than inside it because the two answer
+   * different questions: `body` holds the form's *text* fields, which is what
+   * admission resolves `model` from and what the parameter checks read, while
+   * this holds the bytes — the audio part among them — that the forwarding path
+   * re-emits without decoding. `null` is what tells the forwarding path to
+   * serialise JSON as it always has.
+   */
+  upload: AudioUpload | null;
   stream: boolean;
   /**
    * The upstream path this request is forwarded to. Normally
@@ -147,6 +180,12 @@ export interface GatewayContext {
 export interface GenerationOutcome {
   promptTokens: number;
   completionTokens: number;
+  /**
+   * Seconds of audio this request was billed for — the upstream's own
+   * `verbose_json.duration` where it gave one, a container-header read of the
+   * upload where it did not, and zero on every non-audio route.
+   */
+  audioSeconds: number;
   status: GenerationStatus;
   errorCode: string | null;
   finishReason: string | null;

@@ -274,9 +274,20 @@ const ExternalModelSchema = z.object({
   name: z.string().min(1).max(255),
   upstreamModel: z.string().min(1).max(255),
   contextLength: z.number().int().min(0),
-  capabilities: z.array(z.enum(['chat', 'completions', 'embeddings'])),
+  capabilities: z.array(z.enum(['chat', 'completions', 'embeddings', 'transcription'])),
   promptPer1mMicros: micros,
   completionPer1mMicros: micros,
+  /**
+   * Micro-USD per second of audio (SUP-1128).
+   *
+   * Defaulted rather than optional, for the reason {@link EXPORT_SCHEMA_VERSION}
+   * gives: a redeploy exports from the *old* build and imports into the new one,
+   * so a bundle written before this field has to read as something, and `"0"` is
+   * what a model registered then costs on a route it does not serve. Without it in
+   * this schema the price an operator set would be silently dropped by the next
+   * rebuild — which is the failure the paragraph at the top of this file is about.
+   */
+  audioPerSecondMicros: micros.default('0'),
   enabled: z.boolean(),
 });
 

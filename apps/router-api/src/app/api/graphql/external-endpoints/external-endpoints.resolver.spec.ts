@@ -276,7 +276,13 @@ describe('the catalogue an endpoint reports', () => {
   it('reports the prices as the nested money shape every other model uses', async () => {
     const [endpoint] = await build().resolver.externalEndpoints(ADMIN);
 
-    expect(endpoint.models[0].pricing).toEqual({ promptPer1m: '400000', completionPer1m: '800000' });
+    expect(endpoint.models[0].pricing).toEqual({
+      promptPer1m: '400000',
+      completionPer1m: '800000',
+      // Null, not "0": this model serves no audio route, and a figure here would
+      // read as a price rather than as an absence (SUP-1128).
+      audioPerSecond: null,
+    });
   });
 
   it('reports an anchor the enum does not know as “not stated” rather than failing the field', async () => {
@@ -438,6 +444,9 @@ describe('mutations', () => {
           capabilities: ['chat'],
           promptPer1mMicros: 400_000,
           completionPer1mMicros: 800_000,
+          // Defaulted, because the input omitted it: a model with no audio route
+          // costs nothing on one (SUP-1128).
+          audioPerSecondMicros: 0,
         },
       ],
     });

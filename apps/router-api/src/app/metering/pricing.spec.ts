@@ -46,6 +46,39 @@ describe('computeCostMicros', () => {
   });
 });
 
+/**
+ * The audio unit (SUP-1128): micro-USD per second, in the same sum and under the
+ * same single `ceil`.
+ */
+describe('computeCostMicros, per second of audio', () => {
+  /** $0.006 a minute — the figure Whisper pricing is usually quoted at. */
+  const AUDIO = { promptPer1mMicros: 0, completionPer1mMicros: 0, audioPerSecondMicros: 100 };
+
+  it('prices a transcription by its seconds', () => {
+    expect(computeCostMicros({ promptTokens: 0, completionTokens: 0, audioSeconds: 30 }, AUDIO)).toBe(3_000);
+  });
+
+  it('rounds a fractional second up once, rather than rounding the seconds first', () => {
+    // 3.52 s × 100 micros = 352 exactly; 3.521 s = 352.1 → 353.
+    expect(computeCostMicros({ promptTokens: 0, completionTokens: 0, audioSeconds: 3.52 }, AUDIO)).toBe(352);
+    expect(computeCostMicros({ promptTokens: 0, completionTokens: 0, audioSeconds: 3.521 }, AUDIO)).toBe(353);
+  });
+
+  it('costs nothing on a model that serves no audio route, whatever the seconds say', () => {
+    expect(computeCostMicros({ promptTokens: 0, completionTokens: 0, audioSeconds: 30 }, PRICING)).toBe(0);
+  });
+
+  it('leaves a token-metered request unpriced for audio it never had', () => {
+    expect(
+      computeCostMicros({ promptTokens: 1_000_000, completionTokens: 0 }, { ...PRICING, audioPerSecondMicros: 100 }),
+    ).toBe(280_000);
+  });
+
+  it('never charges for a negative duration', () => {
+    expect(computeCostMicros({ promptTokens: 0, completionTokens: 0, audioSeconds: -10 }, AUDIO)).toBe(0);
+  });
+});
+
 describe('tokensPerSecond', () => {
   it('reports the generation rate', () => {
     expect(tokensPerSecond(100, 2_000)).toBe(50);

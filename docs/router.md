@@ -137,9 +137,12 @@ models:
     litellmModel: vllm/llama-3.3-70b-instruct # what LiteLLM is asked for
     endpoint: llama-33-70b
     contextLength: 131072
-    capabilities: [chat, completions]
+    capabilities: [chat, completions]   # or [transcription] for a speech model
     # Micro-USD per 1M tokens: $0.28 / 1M prompt tokens is 280000.
     pricing: { promptPer1mMicros: 280000, completionPer1mMicros: 420000 }
+    # A `transcription` model is metered per second of audio instead, and takes
+    # `audioPerSecondMicros` in the same block (SUP-1128); `contextLength: 0` is
+    # accepted there, since the route has no text window.
 ```
 
 A model id the catalogue does not list is a `404 model_not_found`, not a

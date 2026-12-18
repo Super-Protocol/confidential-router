@@ -76,6 +76,19 @@ export const openAiErrors = {
       message: 'Request body is not valid JSON.',
     }),
 
+  /**
+   * The one body shape `/v1` accepts that is not JSON: the transcription
+   * upload (SUP-1128).
+   *
+   * Its own code rather than `invalid_json`, because the two name different
+   * mistakes and only one of them is fixable by looking at the JSON: a client
+   * that posted a form with no boundary, or whose body ends inside a part, has a
+   * transport problem rather than a serialisation one. `message` says which, and
+   * never where — a byte offset would tell a prober more than it tells a client.
+   */
+  invalidMultipart: (message: string) =>
+    new OpenAiApiError({ status: 400, type: 'invalid_request_error', code: 'invalid_multipart', message }),
+
   missingField: (param: string) =>
     new OpenAiApiError({
       status: 400,

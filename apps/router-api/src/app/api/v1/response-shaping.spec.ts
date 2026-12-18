@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { GatewayContext } from './gateway.types.js';
-import { deltaTextOf, finishReasonOf, hasAssistantOutput, readUsage, shapeResponse } from './response-shaping.js';
+import {
+  deltaTextOf,
+  finishReasonOf,
+  hasAssistantOutput,
+  readUsage,
+  shapeResponse,
+  shapeTranscription,
+  upstreamAudioSeconds,
+} from './response-shaping.js';
 
 const context = {
   generationId: 'gen-01J6TEST',
@@ -142,5 +150,84 @@ describe('shapeResponse', () => {
     const shaped = shapeResponse({ id: 'x', choices }, context, null);
 
     expect(shaped.choices).toEqual(choices);
+  });
+});
+
+/**
+ * The transcription shapes (SUP-1128).
+ *
+ * One body in — the `verbose_json` the router asks every upstream for — and
+ * three out. The property under test is that the trust claim survives all three:
+ * the digest is in `usage` for the two JSON shapes, and the `text` shape, which
+ * has nowhere to put it, says so by carrying no body for it at all — the caller
+ * sets the header instead.
+ */
+describe('shapeTranscription', () => {
+  const verbose = {
+    task: 'transcribe',
+    language: 'english',
+    duration: 3.52,
+    text: 'Hello there.',
+    segments: [{ id: 0, start: 0, end: 3.52, text: 'Hello there.' }],
+  };
+
+  const usage = { ...extension, audioSeconds: 3.52 };
+
+  it('keeps the whole upstream object for verbose_json, with the router’s usage on it', () => {
+    const shaped = shapeTranscription({ ...verbose }, 'verbose_json', usage);
+
+    expect(shaped.text).toBeNull();
+    expect(shaped.json).toMatchObject({ language: 'english', segments: verbose.segments });
+    expect(shaped.json?.usage).toEqual({
+      audio_seconds: 3.52,
+      cost_micros: 5_450,
+      endpoint: 'llama-33-70b',
+      evidence_digest: 'sha256/abc',
+    });
+  });
+
+  it('reduces to { text, usage } for the default json shape', () => {
+    const shaped = shapeTranscription({ ...verbose }, 'json', usage);
+
+    expect(Object.keys(shaped.json ?? {})).toEqual(['text', 'usage']);
+    expect(shaped.json?.text).toBe('Hello there.');
+  });
+
+  it('answers the transcript alone for text, leaving the digest to the header', () => {
+    const shaped = shapeTranscription({ ...verbose }, 'text', usage);
+
+    expect(shaped.json).toBeNull();
+    expect(shaped.text).toBe('Hello there.');
+  });
+
+  it('records the absence of evidence as null, never as a verdict', () => {
+    const shaped = shapeTranscription({ ...verbose }, 'json', { ...usage, evidenceDigest: null });
+
+    const reported = (shaped.json as { usage: { evidence_digest: unknown } }).usage;
+    expect(reported.evidence_digest).toBeNull();
+    expect(JSON.stringify(shaped)).not.toMatch(/verified|valid|trusted/i);
+  });
+
+  it('reads an upstream that answered without a transcript as an empty one', () => {
+    expect(shapeTranscription({}, 'text', { ...usage, audioSeconds: 0 }).text).toBe('');
+    expect(shapeTranscription({}, 'json', { ...usage, audioSeconds: 0 }).json?.text).toBe('');
+  });
+});
+
+describe('upstreamAudioSeconds', () => {
+  it('reads the duration a verbose_json body reports', () => {
+    expect(upstreamAudioSeconds({ duration: 3.5219 })).toBe(3.522);
+  });
+
+  /**
+   * An external endpoint is somebody else's model server, so a figure the meter
+   * would bill on is checked rather than trusted: null sends the caller to the
+   * container-header fallback.
+   */
+  it('refuses a duration that is absent, negative, infinite or not a number', () => {
+    for (const duration of [undefined, null, 0, -1, Number.POSITIVE_INFINITY, Number.NaN, '12']) {
+      expect(upstreamAudioSeconds({ duration })).toBeNull();
+    }
+    expect(upstreamAudioSeconds(null)).toBeNull();
   });
 });

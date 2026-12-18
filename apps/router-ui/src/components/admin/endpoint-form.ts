@@ -11,6 +11,17 @@ export interface ModelFormValues {
   /** USD per 1M tokens, as typed. Converted to micros on submit. */
   promptPer1m: string;
   completionPer1m: string;
+  /**
+   * Whether this upstream serves `POST /v1/audio/transcriptions` (SUP-1128).
+   *
+   * A switch rather than a free capability picker, because it is the one
+   * declaration that changes what the rest of the row means: a speech model is
+   * metered per second, has no context window, and serves none of the chat
+   * routes. Everything else an operator can declare is the chat default.
+   */
+  transcription: boolean;
+  /** USD per second of audio, as typed. Only read when {@link transcription}. */
+  audioPerSecond: string;
 }
 
 export interface EndpointFormValues {
@@ -27,6 +38,8 @@ export const EMPTY_MODEL: ModelFormValues = {
   contextLength: '',
   promptPer1m: '',
   completionPer1m: '',
+  transcription: false,
+  audioPerSecond: '',
 };
 
 export const EMPTY_ENDPOINT_FORM: EndpointFormValues = {
@@ -60,16 +73,26 @@ function validateModel(model: ModelFormValues, index: number, seen: Set<string>)
   if (model.name.trim() === '') errors[at('name')] = 'A display name is required.';
   if (model.upstreamModel.trim() === '') errors[at('upstreamModel')] = 'The upstream’s own model id is required.';
 
-  const contextLength = Number(model.contextLength);
-  if (model.contextLength.trim() === '') {
-    errors[at('contextLength')] = 'A context length is required.';
-  } else if (!Number.isInteger(contextLength) || contextLength <= 0) {
-    errors[at('contextLength')] = 'Context length must be a whole number of tokens.';
+  // A speech model has no text window and no per-token price, so neither is
+  // asked for: requiring a context length there would make the operator invent
+  // one, and `GET /v1/models` reports it as null anyway (SUP-1128).
+  if (!model.transcription) {
+    const contextLength = Number(model.contextLength);
+    if (model.contextLength.trim() === '') {
+      errors[at('contextLength')] = 'A context length is required.';
+    } else if (!Number.isInteger(contextLength) || contextLength <= 0) {
+      errors[at('contextLength')] = 'Context length must be a whole number of tokens.';
+    }
   }
 
-  for (const field of ['promptPer1m', 'completionPer1m'] as const) {
+  const priced = model.transcription ? (['audioPerSecond'] as const) : (['promptPer1m', 'completionPer1m'] as const);
+  for (const field of priced) {
     if (model[field].trim() === '') errors[at(field)] = 'A price is required.';
-    else if (usdToMicros(model[field]) === null) errors[at(field)] = 'Enter a price in USD, for example 0.60.';
+    else if (usdToMicros(model[field]) === null) {
+      errors[at(field)] = model.transcription
+        ? 'Enter a price in USD per second, for example 0.0001.'
+        : 'Enter a price in USD, for example 0.60.';
+    }
   }
 
   return errors;
@@ -126,15 +149,22 @@ export function validateModels(models: readonly ModelFormValues[]): EndpointForm
 }
 
 export function toModelInput(model: ModelFormValues): ExternalModelInput {
+  const transcription = model.transcription;
   return {
     id: model.id.trim(),
     name: model.name.trim(),
     upstreamModel: model.upstreamModel.trim(),
-    contextLength: Number(model.contextLength),
+    // Zero for a speech model, which the API accepts and reports back as a null
+    // `context_length` rather than as a window (SUP-1128).
+    contextLength: transcription ? 0 : Number(model.contextLength),
+    // Omitted for a chat model, which is what the API defaults to; stated for a
+    // speech one, because TRANSCRIPTION is not a capability anything infers.
+    ...(transcription ? { capabilities: ['TRANSCRIPTION' as const] } : {}),
     // `usdToMicros` has already been validated; the fallback keeps the types
     // honest rather than papering over a bug.
-    promptPer1mMicros: usdToMicros(model.promptPer1m) ?? '0',
-    completionPer1mMicros: usdToMicros(model.completionPer1m) ?? '0',
+    promptPer1mMicros: transcription ? '0' : (usdToMicros(model.promptPer1m) ?? '0'),
+    completionPer1mMicros: transcription ? '0' : (usdToMicros(model.completionPer1m) ?? '0'),
+    audioPerSecondMicros: transcription ? (usdToMicros(model.audioPerSecond) ?? '0') : '0',
   };
 }
 

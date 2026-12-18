@@ -1,6 +1,7 @@
 'use client';
 
 import { useQuery } from '@apollo/client/react';
+import { Badge } from '@confidential-router/ui/components/badge';
 import { EmptyState } from '@confidential-router/ui/components/empty-state';
 import { ErrorState } from '@confidential-router/ui/components/error-state';
 import { Input } from '@confidential-router/ui/components/input';
@@ -18,7 +19,7 @@ import { PackageSearch, Search } from 'lucide-react';
 import * as React from 'react';
 import { graphql } from '../../generated';
 import type { ModelCatalogueQuery } from '../../generated/graphql';
-import { formatContextLength, formatPricePer1m } from '../../lib/format';
+import { formatContextLength, formatPricePer1m, formatPricePerSecond } from '../../lib/format';
 import { EvidenceBadge } from '../evidence/evidence-badge';
 import { ExternalAttestationBadge } from '../external/external-attestation-badge';
 import { EXTERNAL_AVAILABILITY } from '../external/external-vocabulary';
@@ -43,12 +44,14 @@ export const MODEL_CATALOGUE_QUERY = graphql(`
       slug
       name
       contextLength
+      capabilities
       tee
       origin
       available
       pricing {
         promptPer1m
         completionPer1m
+        audioPerSecond
       }
       endpoint {
         ...EndpointEvidenceFields
@@ -61,6 +64,18 @@ export const MODEL_CATALOGUE_QUERY = graphql(`
 `);
 
 type CatalogueModel = ModelCatalogueQuery['models'][number];
+
+/**
+ * Whether this row is metered in seconds of audio rather than in tokens
+ * (SUP-1128).
+ *
+ * Read off `capabilities`, which the API derives from what the operator declared
+ * — never off the price, because a transcription model an operator priced at
+ * zero is still a transcription model and still has no context window to show.
+ */
+function metersAudio(model: CatalogueModel): boolean {
+  return model.capabilities.includes('TRANSCRIPTION');
+}
 
 /**
  * Name, slug and TEE label, so one box covers "what the prototype filtered on" —
@@ -133,6 +148,10 @@ export function ModelsScreen() {
 
   const endpointCount = new Set(models.flatMap((model) => (model.endpoint ? [model.endpoint.id] : []))).size;
   const externalCount = models.filter((model) => model.origin === 'EXTERNAL').length;
+  // The audio column exists only on a deployment that serves the route, so a
+  // catalogue of chat models reads exactly as it did before SUP-1128 rather
+  // than growing a column of em dashes.
+  const anyAudio = models.some(metersAudio);
 
   return (
     <div className="space-y-4">
@@ -183,6 +202,7 @@ export function ModelsScreen() {
                 <TableHead className="text-right">Context</TableHead>
                 <TableHead className="text-right">Input /1M</TableHead>
                 <TableHead className="text-right">Output /1M</TableHead>
+                {anyAudio ? <TableHead className="text-right">Audio /sec</TableHead> : null}
                 {/*
                   Evidence belongs to the endpoint, not the model: the models are
                   LiteLLM-backed inside the attested cluster and are never
@@ -198,7 +218,20 @@ export function ModelsScreen() {
               {visible.map((model) => (
                 <TableRow key={model.id}>
                   <TableCell className="px-4">
-                    <span className="block font-medium text-sm">{model.name}</span>
+                    <span className="block font-medium text-sm">
+                      {model.name}
+                      {/*
+                        Beside the name rather than in a capabilities column: it
+                        is the one capability that changes what the rest of the
+                        row means — no context window, no per-token price — so a
+                        reader needs it before they read the cells, not after.
+                      */}
+                      {metersAudio(model) ? (
+                        <Badge variant="secondary" className="ml-2 align-middle">
+                          Speech-to-text
+                        </Badge>
+                      ) : null}
+                    </span>
                     <span className="block font-mono text-muted-foreground text-xs">{model.slug}</span>
                   </TableCell>
                   <TableCell className="font-mono text-xs">
@@ -219,6 +252,11 @@ export function ModelsScreen() {
                   <TableCell className="text-right font-mono text-xs">
                     {formatPricePer1m(model.pricing.completionPer1m)}
                   </TableCell>
+                  {anyAudio ? (
+                    <TableCell className="text-right font-mono text-xs">
+                      {model.pricing.audioPerSecond ? formatPricePerSecond(model.pricing.audioPerSecond) : '—'}
+                    </TableCell>
+                  ) : null}
                   <TableCell className="px-4">
                     <AttestationCell
                       model={model}
@@ -242,7 +280,11 @@ export function ModelsScreen() {
                 ? servedFrom(models.length - externalCount, endpointCount, externalCount)
                 : `${visible.length} of ${models.length} models.`}
             </p>
-            <p>Prices are in USD per 1M tokens and are billed from credits.</p>
+            <p>
+              {anyAudio
+                ? 'Prices are in USD per 1M tokens, or per second of audio, and are billed from credits.'
+                : 'Prices are in USD per 1M tokens and are billed from credits.'}
+            </p>
           </div>
         </div>
       )}

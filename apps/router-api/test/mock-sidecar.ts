@@ -47,6 +47,9 @@ export interface RecordedUpstreamRequest {
   endpoint: string;
   path: string;
   body: Record<string, unknown>;
+  /** The request bytes as they arrived, for the one route whose body is not JSON. */
+  raw: Buffer;
+  contentType?: string;
   authorization?: string;
   accept?: string;
   /** Every header, so a test can assert what was *not* sent. */
@@ -63,6 +66,26 @@ export interface MockVerdict {
   evidenceDigest?: string;
 }
 
+/**
+ * The `verbose_json` a speaches-style Whisper server answers with — the shape the
+ * router asks every upstream for, because `duration` is what the per-second meter
+ * is built on (SUP-1128).
+ */
+export const TRANSCRIPTION_BODY = {
+  task: 'transcribe',
+  language: 'english',
+  duration: 3.52,
+  text: 'Hello there, this is a test recording.',
+  segments: [
+    { id: 0, seek: 0, start: 0, end: 3.52, text: 'Hello there, this is a test recording.', no_speech_prob: 0.01 },
+  ],
+};
+
+/** Whether a body is JSON, which the transcription upload is not. */
+function isJson(contentType: string | undefined): boolean {
+  return (contentType ?? 'application/json').includes('json');
+}
+
 export class MockEgressSidecar {
   readonly requests: RecordedUpstreamRequest[] = [];
   /** Per-endpoint data-plane behaviour, by endpoint name. */
@@ -75,6 +98,15 @@ export class MockEgressSidecar {
   readonly modelLists = new Map<string, unknown[]>();
   /** A raw answer to `GET /v1/models` instead of a list — a refusal, or a body nobody should buffer. */
   readonly modelListAnswers = new Map<string, { status: number; body: string }>();
+  /**
+   * What the upstream answers `POST /v1/audio/transcriptions` with, by endpoint
+   * name (SUP-1128).
+   *
+   * Defaults to the `verbose_json` a speaches-style server produces. A test that
+   * sets this to a body with no `duration` is testing the router's
+   * container-header fallback.
+   */
+  readonly transcriptions = new Map<string, Record<string, unknown>>();
 
   private readonly listeners = new Map<string, Server>();
   private admin?: Server;
@@ -85,18 +117,29 @@ export class MockEgressSidecar {
       const chunks: Buffer[] = [];
       request.on('data', (chunk: Buffer) => chunks.push(chunk));
       request.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
+        const raw = Buffer.concat(chunks);
+        // The transcription route posts `multipart/form-data` (SUP-1128), so the
+        // body is only parsed as JSON when it says it is one: a mock that
+        // `JSON.parse`d an audio upload would fail where the real sidecar — which
+        // parses nothing at all — forwards it.
+        const json = isJson(request.headers['content-type']);
+        const body = (json && raw.length > 0 ? JSON.parse(raw.toString('utf8')) : {}) as Record<string, unknown>;
         this.requests.push({
           endpoint,
           path: request.url ?? '',
           body,
+          raw,
+          contentType: request.headers['content-type'],
           authorization: request.headers.authorization,
           accept: request.headers.accept,
           headers: request.headers,
         });
         if (request.method === 'GET' && request.url === '/v1/models') {
           this.listModels(endpoint, response);
+          return;
+        }
+        if (request.url === '/v1/audio/transcriptions') {
+          this.transcribe(endpoint, response);
           return;
         }
         this.respond(endpoint, body, response);
@@ -173,6 +216,19 @@ export class MockEgressSidecar {
     this.listeners.clear();
     this.admin = undefined;
     await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+  }
+
+  /**
+   * The transcription answer, after the same verdict gate every other route
+   * passes through: a denied endpoint refuses this one too.
+   */
+  private transcribe(endpoint: string, response: ServerResponse): void {
+    if ((this.behaviour.get(endpoint) ?? 'serve') !== 'serve') {
+      this.respond(endpoint, {}, response);
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'application/json', 'x-gatekeeper-verdict': 'allow' });
+    response.end(JSON.stringify(this.transcriptions.get(endpoint) ?? TRANSCRIPTION_BODY));
   }
 
   private listModels(endpoint: string, response: ServerResponse): void {

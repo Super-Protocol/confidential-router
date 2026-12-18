@@ -2,7 +2,7 @@ import type { ModelCapability } from '../db/entities/model.entity.js';
 
 /**
  * What a catalogue row *declares*: which OpenAI route its upstream serves
- * itself. Three values, and they are the only ones an operator writes — in
+ * itself. Four values, and they are the only ones an operator writes — in
  * `models[].capabilities` or in `ExternalModelInput.capabilities`.
  */
 export type RouteCapability = ModelCapability;
@@ -38,6 +38,11 @@ export type ServedCapability = RouteCapability | 'tools' | 'streaming';
  *   `completions` is declared — is the consistent next step and deliberately
  *   not in this change (SUP-450 review).
  * - `embeddings` → the embeddings route.
+ * - `transcription` → `POST /v1/audio/transcriptions`, and nothing else
+ *   (SUP-1128). Pointedly *not* `streaming`: the route is synchronous, and a
+ *   `transcription`-only model is also not `completions`, because there is no
+ *   prompt to wrap — a chat request against one meets the same refusal it always
+ *   did, naming `transcription` as what the model does serve.
  * - `tools` → `tools` / `tool_choice` are forwarded untouched and `tool_calls`
  *   deltas are relayed untouched, on any model with a chat route. It is a
  *   statement about this surface, not a promise that the model is good at
@@ -66,6 +71,7 @@ export function servedCapabilities(declared: readonly RouteCapability[]): Served
     ...(declared.includes('chat') ? (['chat'] as const) : []),
     ...(generates ? (['completions'] as const) : []),
     ...(declared.includes('embeddings') ? (['embeddings'] as const) : []),
+    ...(declared.includes('transcription') ? (['transcription'] as const) : []),
     ...(declared.includes('chat') ? (['tools'] as const) : []),
     ...(generates ? (['streaming'] as const) : []),
   ];
@@ -94,4 +100,30 @@ export function servesRoute(declared: readonly RouteCapability[], route: RouteCa
  */
 export function bridgesCompletions(declared: readonly RouteCapability[]): boolean {
   return declared.includes('chat') && !declared.includes('completions');
+}
+
+/**
+ * Whether this model is metered in seconds of audio rather than in tokens
+ * (SUP-1128).
+ *
+ * Read off the declared list rather than off the price, because a transcription
+ * model an operator priced at zero is still an audio model — and the console
+ * showing it a context window and two per-million prices would be describing a
+ * route it does not serve.
+ */
+export function metersAudio(declared: readonly RouteCapability[]): boolean {
+  return declared.includes('transcription');
+}
+
+/**
+ * Whether anything about this model's text window is meaningful: a context
+ * length, and the two per-million prices beside it.
+ *
+ * False for a `transcription`-only model, whose `context_length` is reported as
+ * `null` on `GET /v1/models` rather than as whatever integer the registration
+ * happened to carry. A number there would be read as a promise about a route the
+ * model does not serve.
+ */
+export function servesText(declared: readonly RouteCapability[]): boolean {
+  return declared.includes('chat') || declared.includes('completions') || declared.includes('embeddings');
 }

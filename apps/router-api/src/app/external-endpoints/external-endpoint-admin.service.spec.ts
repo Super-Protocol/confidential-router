@@ -49,6 +49,7 @@ function model(overrides: Partial<ExternalModelSpec> = {}): ExternalModelSpec {
     capabilities: ['chat'],
     promptPer1mMicros: 400_000,
     completionPer1mMicros: 800_000,
+    audioPerSecondMicros: 0,
     ...overrides,
   };
 }

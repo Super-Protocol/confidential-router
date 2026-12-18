@@ -23,6 +23,7 @@ function generation(id: string, overrides: Record<string, unknown> = {}) {
     apiKeyName: 'agents-prod',
     promptTokens: 1234,
     completionTokens: 567,
+    audioSeconds: 0,
     costMicros: '2100',
     latencyMs: 4200,
     timeToFirstTokenMs: 312,
@@ -121,6 +122,36 @@ describe('LogsScreen', () => {
     const table = await screen.findByRole('table');
     expect(within(table).getByText('In flight')).toBeInTheDocument();
     expect(within(table).getByText('no_response')).toBeInTheDocument();
+  });
+
+  /**
+   * A transcription is metered in seconds, not tokens (SUP-1128). The Input cell
+   * carries whichever quantity the row was billed on, with the unit on the
+   * value, and the Output cell says "not this unit" rather than "none produced".
+   */
+  it('shows a transcription’s seconds of audio where a completion shows its tokens', async () => {
+    renderWithSession(<LogsScreen />, {
+      mocks: [
+        sessionMock(),
+        optionsMock,
+        logMock(
+          unfiltered,
+          connection([
+            generation('gen-audio', {
+              modelName: 'Whisper large-v3-turbo',
+              promptTokens: 0,
+              completionTokens: 0,
+              audioSeconds: 3.52,
+              tokensPerSecond: null,
+            }),
+          ]),
+        ),
+      ],
+    });
+
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('3.52 s')).toBeInTheDocument();
+    expect(within(table).queryByText('0')).not.toBeInTheDocument();
   });
 
   it('shows no evidence column — a per-request verdict is not a fact the router has', async () => {

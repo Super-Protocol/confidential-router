@@ -71,6 +71,14 @@ export class GenerationModel {
   @Field(() => Int)
   completionTokens!: number;
 
+  @Field(() => Float, {
+    description:
+      'Seconds of audio transcribed, for a `POST /v1/audio/transcriptions` request; `0` on every ' +
+      'token-metered route (SUP-1128). The quantity this row was billed on, where the two token counts ' +
+      'are the quantity for every other route.',
+  })
+  audioSeconds!: number;
+
   @Field(() => String, { description: 'Cost in micro-USD.' })
   costMicros!: string;
 

@@ -66,10 +66,13 @@ type Model {
 # What the router serves, derived from the declared routes (SUP-450): COMPLETIONS
 # appears for a chat model too, because the surface translates that route, and
 # TOOLS / STREAMING are facts about the surface rather than routes.
-enum ModelCapability { CHAT COMPLETIONS EMBEDDINGS TOOLS STREAMING }
+enum ModelCapability { CHAT COMPLETIONS EMBEDDINGS TRANSCRIPTION TOOLS STREAMING }
 # What an operator declares the upstream serves itself; the editable value.
-enum RouteCapability { CHAT COMPLETIONS EMBEDDINGS }
-type Pricing { promptPer1m: Micros!, completionPer1m: Micros! }
+enum RouteCapability { CHAT COMPLETIONS EMBEDDINGS TRANSCRIPTION }
+# `audioPerSecond` is micro-USD per *second* of audio and is null on every model
+# that does not serve TRANSCRIPTION: that route is metered per second rather than
+# per token, so the two per-million figures say nothing about it (SUP-1128).
+type Pricing { promptPer1m: Micros!, completionPer1m: Micros!, audioPerSecond: Micros }
 
 type EvidenceDigestChange { evidenceDigest: String!, evidenceDigestHex: String!, firstIssuedAt: DateTime!, lastIssuedAt: DateTime!, snapshots: Int! }
 type EvidenceCoverage { requests: Int!, covered: Int!, ratio: Float }   # requests = own-endpoint generations only; ratio is null when that is 0
@@ -104,7 +107,9 @@ extend type Mutation {
 # ---------- generations (Logs) ----------
 type Generation {
   id: ID!, createdAt: DateTime!, model: Model!, endpoint: Endpoint!, apiKey: ApiKey
-  promptTokens: Int!, completionTokens: Int!, cost: Micros!
+  promptTokens: Int!, completionTokens: Int!, audioSeconds: Float!, cost: Micros!
+  # audioSeconds is the quantity a transcription was billed on, and 0 on every
+  # token-metered route (SUP-1128). Logs shows it where it shows tokens.
   latencyMs: Int!, timeToFirstTokenMs: Int, tokensPerSecond: Float, streamed: Boolean!, finishReason: String
   evidenceSnapshot: EvidenceSnapshot                                  # snapshot fresh at generation time, or null
   status: GenerationStatus!                                  # PENDING | OK | ERROR | ABORTED
@@ -908,13 +913,23 @@ input ExternalModelInput {
   id: String!
   name: String!
   upstreamModel: String!
+  """
+  `0` for a TRANSCRIPTION-only model, which has no text window — `GET /v1/models`
+  then reports its `context_length` as null (SUP-1128).
+  """
   contextLength: Int!
   promptPer1mMicros: String!
   completionPer1mMicros: String!
   """
+  Micro-USD per *second* of audio, for a model whose capabilities include
+  TRANSCRIPTION. Defaults to `"0"` (SUP-1128).
+  """
+  audioPerSecondMicros: String
+  """
   Which routes the upstream serves itself; defaults to `[CHAT]`. Add
   `COMPLETIONS` when it serves the legacy route natively, which forwards that
-  route verbatim instead of translating it (SUP-450).
+  route verbatim instead of translating it (SUP-450). `TRANSCRIPTION` is the
+  audio route, metered per second — set `audioPerSecondMicros` with it.
   """
   capabilities: [RouteCapability!]
 }

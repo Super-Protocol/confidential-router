@@ -44,6 +44,7 @@ function configModel(overrides: Partial<CatalogModel> = {}): CatalogModel {
     capabilities: ['chat'],
     promptPer1mMicros: 280_000,
     completionPer1mMicros: 420_000,
+    audioPerSecondMicros: 0,
     endpoint: {
       id: OWN_ENDPOINT.id,
       name: OWN_ENDPOINT.name,
@@ -63,6 +64,7 @@ function externalEntry(overrides: Partial<ExternalCatalogueEntry> = {}): Externa
     capabilities: ['chat'],
     promptPer1mMicros: 400_000,
     completionPer1mMicros: 800_000,
+    audioPerSecondMicros: 0,
     available: true,
     upstream: {
       id: 'ext-1',
@@ -258,7 +260,9 @@ describe('modelViews', () => {
     // Name, price and availability still come back: hiding the row would make
     // the public price list misstate where inference happens.
     expect(external).toMatchObject({ id: 'partner/llama-3.3-70b:snp', available: true });
-    expect(external?.pricing).toEqual({ promptPer1m: '400000', completionPer1m: '800000' });
+    // `audioPerSecond` is null rather than absent: the field exists on every
+    // model and says "not this route" for one that serves no audio (SUP-1128).
+    expect(external?.pricing).toEqual({ promptPer1m: '400000', completionPer1m: '800000', audioPerSecond: null });
   });
 
   it('leaves the config models alone for an anonymous caller', async () => {
@@ -285,8 +289,8 @@ describe('modelViews', () => {
     const views = await build().modelViews({ workspaceId: null, signedIn: true });
 
     expect(views.map((view) => Object.keys(view.pricing))).toEqual([
-      ['promptPer1m', 'completionPer1m'],
-      ['promptPer1m', 'completionPer1m'],
+      ['promptPer1m', 'completionPer1m', 'audioPerSecond'],
+      ['promptPer1m', 'completionPer1m', 'audioPerSecond'],
     ]);
   });
 });

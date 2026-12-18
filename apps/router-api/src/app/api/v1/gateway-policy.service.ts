@@ -8,6 +8,7 @@ import { CREDITS_GATEWAY, type CreditsGateway } from '../../metering/credits.gat
 import type { RoutedModel, RouteKind } from './gateway.types.js';
 import { type OpenAiApiError, openAiErrors } from './openai-error.js';
 import { RateLimitService } from './rate-limit.service.js';
+import { TRANSCRIPTION_FORMATS } from './response-shaping.js';
 import { routedConfigModel, routedExternalModel } from './routed-model.js';
 
 /** Which capability each route needs the model to serve. */
@@ -15,6 +16,7 @@ const REQUIRED_CAPABILITY: Record<RouteKind, RouteCapability> = {
   chat: 'chat',
   completions: 'completions',
   embeddings: 'embeddings',
+  transcription: 'transcription',
 };
 
 /**
@@ -72,6 +74,9 @@ export class GatewayPolicyService {
       );
     }
     assertSupportedParameters(body);
+    if (kind === 'transcription') {
+      assertSupportedTranscriptionFormat(body);
+    }
     return model;
   }
 
@@ -155,6 +160,33 @@ function refusalFor(unadmitted: UnadmittedExternalModel): OpenAiApiError {
     `Model "${unadmitted.id}" is served by external endpoint "${unadmitted.endpointName}", and ${because}. ` +
       'Nothing was sent to it.',
   );
+}
+
+/**
+ * The two subtitle formats `POST /v1/audio/transcriptions` refuses by name
+ * (SUP-1128).
+ *
+ * Refused rather than served approximately, and refused *here* so it costs no
+ * rate-limit slot and leaves no metering row — the same class of 400 as `n > 1`.
+ * The router asks every upstream for `verbose_json`, because that is the only
+ * shape carrying the `duration` the per-second meter is built on, and `srt` /
+ * `vtt` cannot be rebuilt from it without inventing cue boundaries. Silently
+ * answering JSON to a client that asked for subtitles would be the worse
+ * failure: a caption pipeline would write the envelope into a `.srt` file and
+ * find out much later.
+ */
+function assertSupportedTranscriptionFormat(body: Record<string, unknown>): void {
+  const format = body.response_format;
+  if (format === undefined || format === null || format === '') {
+    return;
+  }
+  if (!TRANSCRIPTION_FORMATS.includes(format as (typeof TRANSCRIPTION_FORMATS)[number])) {
+    throw openAiErrors.unsupportedParameter(
+      'response_format',
+      `This router serves ${TRANSCRIPTION_FORMATS.join(', ')} for a transcription; ` +
+        `"${String(format)}" is not one of them.`,
+    );
+  }
 }
 
 /**

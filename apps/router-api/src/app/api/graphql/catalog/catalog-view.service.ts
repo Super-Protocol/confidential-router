@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { CatalogModel } from '../../../catalog/catalog.service.js';
 import { CatalogService } from '../../../catalog/catalog.service.js';
-import { servedCapabilities } from '../../../catalog/served-capabilities.js';
+import { metersAudio, servedCapabilities } from '../../../catalog/served-capabilities.js';
 import { EvidenceCoverageStatsService, EvidenceService } from '../../../evidence/index.js';
 import { ExternalCatalogService, type ExternalCatalogueEntry } from '../../../external-endpoints/index.js';
 import { EndpointModel } from './endpoint.model.js';
@@ -163,6 +163,7 @@ function toModelView(model: CatalogModel, endpoint: EndpointModel): LlmModel {
     pricing: {
       promptPer1m: String(model.promptPer1mMicros),
       completionPer1m: String(model.completionPer1mMicros),
+      audioPerSecond: metersAudio(model.capabilities) ? String(model.audioPerSecondMicros) : null,
     },
     origin: ModelOriginEnum.CONFIG,
     // Config models are projected from the snapshot the user pins and are routable
@@ -189,6 +190,7 @@ function toExternalModelView(entry: ExternalCatalogueEntry, signedIn: boolean): 
     pricing: {
       promptPer1m: String(entry.promptPer1mMicros),
       completionPer1m: String(entry.completionPer1mMicros),
+      audioPerSecond: metersAudio(entry.capabilities) ? String(entry.audioPerSecondMicros) : null,
     },
     origin: ModelOriginEnum.EXTERNAL,
     available: entry.available,

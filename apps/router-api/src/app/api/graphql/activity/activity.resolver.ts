@@ -199,6 +199,7 @@ function generationModel(row: GenerationRow): GenerationModel {
     apiKeyName: row.apiKeyName,
     promptTokens: generation.promptTokens,
     completionTokens: generation.completionTokens,
+    audioSeconds: generation.audioSeconds,
     costMicros: String(generation.costMicros),
     latencyMs: generation.latencyMs,
     timeToFirstTokenMs: generation.timeToFirstTokenMs,

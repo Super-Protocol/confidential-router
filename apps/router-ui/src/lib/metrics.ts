@@ -30,6 +30,23 @@ export function formatMs(value: number | null | undefined): string {
   return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(value < 10_000 ? 2 : 1)} s`;
 }
 
+/**
+ * A transcription's billed quantity: `3.52 s`, `1:04` past a minute (SUP-1128).
+ *
+ * Minutes above sixty seconds because that is how long a recording is described
+ * — "182 s" is a figure nobody reads as three minutes — and milliseconds below
+ * ten seconds, which is where a voice note lives and where the second decimal is
+ * the difference between two prices.
+ */
+export function formatAudioSeconds(value: number): string {
+  if (value < 10) return `${Number(value.toFixed(2))} s`;
+  // Rounded to whole seconds *first*, then split. Flooring the minutes and
+  // rounding the remainder separately printed 119.6 s as `1:60`.
+  const whole = Math.round(value);
+  if (whole < 60) return `${whole} s`;
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+}
+
 /** `48.2 tok/s`, or an em dash when the generation reported no throughput. */
 export function formatTokensPerSecond(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—';

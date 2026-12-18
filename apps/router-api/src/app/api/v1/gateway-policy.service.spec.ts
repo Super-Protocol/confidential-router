@@ -26,6 +26,7 @@ const CONFIG_MODEL: CatalogModel = {
   capabilities: ['chat'],
   promptPer1mMicros: 1,
   completionPer1mMicros: 1,
+  audioPerSecondMicros: 0,
   endpoint: { id: 'ep-1', name: 'mock-primary', hostname: 'primary.example', declaredImages: null },
   updatedAt: new Date('2026-10-06T00:00:00Z'),
 };
@@ -38,6 +39,7 @@ const EXTERNAL_MODEL: ExternalCatalogModel = {
   capabilities: ['chat'],
   promptPer1mMicros: 2,
   completionPer1mMicros: 2,
+  audioPerSecondMicros: 0,
   endpoint: {
     id: 'xep-1',
     name: 'partner-cloud',
@@ -202,6 +204,63 @@ describe('resolve', () => {
 
     expect(error.code).toBe('unsupported_parameter');
     expect(error.param).toBe('n');
+  });
+
+  /**
+   * The audio route (SUP-1128), admitted and refused by the same gate as the
+   * other three — which is what keeps `GET /v1/models` and the route itself from
+   * disagreeing about what a model serves.
+   */
+  it('admits a transcription for a model that declares the audio route', () => {
+    const policy = policyOver({ config: [{ ...CONFIG_MODEL, capabilities: ['transcription'] }] });
+
+    expect(policy.resolve('transcription', { model: CONFIG_MODEL.id }, apiKey()).id).toBe(CONFIG_MODEL.id);
+  });
+
+  it('refuses a chat request against a transcription-only model, naming what it does serve', () => {
+    const policy = policyOver({ config: [{ ...CONFIG_MODEL, capabilities: ['transcription'] }] });
+
+    const error = refusal(() => policy.resolve('chat', { model: CONFIG_MODEL.id }, apiKey()));
+
+    expect(error.code).toBe('unsupported_parameter');
+    expect(error.message).toContain('it serves transcription');
+  });
+
+  it('refuses a transcription against a chat model', () => {
+    const policy = policyOver({ config: [CONFIG_MODEL] });
+
+    expect(refusal(() => policy.resolve('transcription', { model: CONFIG_MODEL.id }, apiKey())).code).toBe(
+      'unsupported_parameter',
+    );
+  });
+
+  /**
+   * Refused at admission rather than served approximately: the router asks the
+   * upstream for `verbose_json` on its own behalf, and subtitles cannot be rebuilt
+   * from one without inventing cue boundaries. A caption pipeline handed a JSON
+   * envelope would write it into a `.srt` and find out much later.
+   */
+  it('refuses the subtitle formats by name, and only those', () => {
+    const policy = policyOver({ config: [{ ...CONFIG_MODEL, capabilities: ['transcription'] }] });
+    const resolve = (format?: string) =>
+      policy.resolve('transcription', { model: CONFIG_MODEL.id, response_format: format }, apiKey());
+
+    for (const format of ['srt', 'vtt']) {
+      const error = refusal(() => resolve(format));
+      expect(error.code).toBe('unsupported_parameter');
+      expect(error.param).toBe('response_format');
+    }
+    for (const format of [undefined, 'json', 'verbose_json', 'text']) {
+      expect(resolve(format).id).toBe(CONFIG_MODEL.id);
+    }
+  });
+
+  it('leaves response_format alone on the routes that forward it to the backend', () => {
+    const policy = policyOver({ config: [CONFIG_MODEL] });
+
+    expect(
+      policy.resolve('chat', { model: CONFIG_MODEL.id, response_format: { type: 'json_object' } }, apiKey()).id,
+    ).toBe(CONFIG_MODEL.id);
   });
 });
 

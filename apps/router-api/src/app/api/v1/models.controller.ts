@@ -1,6 +1,6 @@
 import { Controller, Get, Param, Req, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiExcludeController } from '@nestjs/swagger';
-import { servedCapabilities } from '../../catalog/served-capabilities.js';
+import { metersAudio, servedCapabilities, servesText } from '../../catalog/served-capabilities.js';
 import { EvidenceService, teeLabelOfBundle } from '../../evidence/index.js';
 import { ApiKeyGuard, type ApiKeyRequest, apiKeyOf } from './api-key.guard.js';
 import type { RoutedModel } from './gateway.types.js';
@@ -94,10 +94,17 @@ function presentModel(model: RoutedModel, tee: string | null) {
     created: Math.floor(model.updatedAt.getTime() / 1000),
     owned_by: 'confidential-router',
     name: model.name,
-    context_length: model.contextLength,
+    // `null`, not a figure, for a model that serves no text route: a
+    // transcription-only model has no context window, and an integer here would
+    // be read as a promise about a route it does not serve (SUP-1128).
+    context_length: servesText(model.capabilities) ? model.contextLength : null,
     pricing: {
       prompt_per_1m_micros: model.promptPer1mMicros,
       completion_per_1m_micros: model.completionPer1mMicros,
+      // Present only on a model that serves the audio route, for the same reason
+      // `endpoint.tee` is omitted rather than blank: a price per second beside a
+      // chat model would describe a route it does not have.
+      ...(metersAudio(model.capabilities) ? { audio_per_second_micros: model.audioPerSecondMicros } : {}),
     },
     endpoint: {
       name: model.endpoint.name,

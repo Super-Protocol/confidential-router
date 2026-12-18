@@ -180,6 +180,8 @@ export interface ExternalModelRefresh {
   capabilities: ExportedModel['capabilities'];
   promptPer1mMicros: string;
   completionPer1mMicros: string;
+  /** Micro-USD per second of audio (SUP-1128); `"0"` on a model with no audio route. */
+  audioPerSecondMicros: string;
 }
 
 type ExportedModel = ExportData['externalEndpoints'][number]['models'][number];
@@ -1042,6 +1044,7 @@ export function planImport(bundle: ExportBundle, local: LocalState, options: Pla
         capabilities: model.capabilities,
         promptPer1mMicros: model.promptPer1mMicros,
         completionPer1mMicros: model.completionPer1mMicros,
+        audioPerSecondMicros: model.audioPerSecondMicros,
       } satisfies ExternalModelRefresh);
       if (changes) {
         models.toRefresh += 1;
