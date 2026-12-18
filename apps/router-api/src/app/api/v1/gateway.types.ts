@@ -130,15 +130,20 @@ export interface GatewayContext {
    */
   upload: AudioUpload | null;
   /**
-   * How long the upload says it is, read from its container header on the way in
-   * — the per-second meter's fallback for an upstream that answered without a
-   * `duration` (SUP-1128). Null on every other route, and null for an upload
-   * whose container this router does not read.
+   * How long the upload says it is, read from its container header on the way in.
+   * Null on every other route, and null for an upload whose container this router
+   * does not read.
    *
-   * Taken at admission rather than where the meter needs it, because {@link
-   * upload} is released as soon as the upstream's copy of the bytes exists: two
-   * live copies of a 25 MiB file for the length of a transcription is what made
-   * concurrent in-contract uploads an `OOMKill` (SUP-1142).
+   * Four readers, and none of them is where the bytes are: the admission ceiling
+   * and the deadline derived for this request (SUP-1143), the sentence a deadline
+   * expiry is reported with, and the per-second meter's fallback for an upstream
+   * that answered without a `duration` (SUP-1128) — which runs after {@link
+   * upload} has been released, because two live copies of a 25 MiB file for the
+   * length of a transcription is what made concurrent in-contract uploads an
+   * `OOMKill` (SUP-1142).
+   *
+   * It is the upload's own claim, not a measurement by the model —
+   * `audio-duration.ts` says what that is worth.
    */
   uploadAudioSeconds: number | null;
   stream: boolean;

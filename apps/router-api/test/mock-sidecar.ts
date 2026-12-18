@@ -119,6 +119,17 @@ export class MockEgressSidecar {
    * container-header fallback.
    */
   readonly transcriptions = new Map<string, Record<string, unknown>>();
+  /**
+   * How long the upstream takes to answer a transcription, by endpoint name, in
+   * milliseconds (SUP-1143).
+   *
+   * A synchronous transcription flushes headers and body together, so this delay
+   * is the whole of what the router's deadline has to cover — which is the
+   * property that made a chat default act as an undeclared ceiling on audio
+   * length. A test sets it to prove that the deadline this route derives is the
+   * one actually armed.
+   */
+  readonly transcriptionDelays = new Map<string, number>();
 
   private readonly listeners = new Map<string, Server>();
   private admin?: Server;
@@ -276,6 +287,15 @@ export class MockEgressSidecar {
       return;
     }
     const body = this.transcriptions.get(endpoint) ?? TRANSCRIPTION_BODY;
+    const delay = this.transcriptionDelays.get(endpoint);
+    if (delay) {
+      // `unref`, so a test that abandons a slow answer — which is the point of
+      // the delay — does not hold the suite open waiting for a body nobody is
+      // left to read.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, delay).unref();
+      });
+    }
     if (streamRequested(raw)) {
       response.writeHead(200, { 'content-type': 'text/event-stream', 'x-gatekeeper-verdict': 'allow' });
       response.write(`data: ${JSON.stringify({ type: 'transcript.text.delta', delta: body.text })}\n\n`);

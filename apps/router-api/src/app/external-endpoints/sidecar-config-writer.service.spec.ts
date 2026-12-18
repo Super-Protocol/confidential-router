@@ -27,10 +27,11 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function writer(): SidecarConfigWriterService {
+function writer(overrides: Record<string, unknown> = {}): SidecarConfigWriterService {
   const config = RouterConfigSchema.parse({
     auth: { secret: 'a'.repeat(32) },
     externalEndpoints: { configFile, adminListen: '127.0.0.1:9465', reattestInterval: '10m' },
+    ...overrides,
   }) as ConfigType<typeof routerConfig>;
   return new SidecarConfigWriterService(config, dataSource);
 }
@@ -46,6 +47,37 @@ describe('render', () => {
     const rendered = readFileSync(configFile, 'utf8');
     expect(rendered).toContain(`name: ${endpoint.name}`);
     expect(rendered).toContain(MEASUREMENT);
+  });
+
+  /**
+   * SUP-1143: the sidecar must outlast the gateway, or the gateway's own
+   * deadline never fires. The rendered figure is the worst case the gateway
+   * allows for a transcription — `startupAllowance + maxAudioSeconds ×
+   * realTimeFactor`, floored at the leg's own timeout — so retuning the
+   * transcription section retunes the hop in front of the upstream with it,
+   * rather than leaving the sidecar's five-minute default to cap the route.
+   */
+  it('renders a response-header deadline derived from this router’s transcription settings', async () => {
+    await seedExternalEndpoint(dataSource);
+
+    await writer({ transcription: { maxAudioSeconds: 900, realTimeFactor: 2, startupAllowance: '60s' } }).render();
+
+    // 60 s + 900 × 2 = 1860 s, well past the sidecar's own 5 m default.
+    expect(readFileSync(configFile, 'utf8')).toContain('responseHeaderTimeout: 31m');
+  });
+
+  it('never renders one shorter than the leg the gateway waits on', async () => {
+    // A deployment that transcribes almost nothing still has the egress leg's
+    // own patience to honour: the sidecar giving up first would turn a slow
+    // chat completion into a `502` as well.
+    await seedExternalEndpoint(dataSource);
+
+    await writer({
+      transcription: { maxAudioSeconds: 1, realTimeFactor: 0.1, startupAllowance: '1s' },
+      externalEndpoints: { configFile, adminListen: '127.0.0.1:9465', connectTimeout: '5s', readTimeout: '120s' },
+    }).render();
+
+    expect(readFileSync(configFile, 'utf8')).toContain('responseHeaderTimeout: 125s');
   });
 
   it('renders a pending endpoint, because that is how it stops being pending', async () => {

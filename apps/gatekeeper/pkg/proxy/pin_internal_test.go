@@ -207,7 +207,7 @@ func TestTheAdmittedPoolRefusesToDialWhileItHoldsNoPin(t *testing.T) {
 	// terms, so it does not even open one. The refusal is what closes the
 	// window structurally, whatever a later change does to the ordering in
 	// attest.
-	admitted := newAdmittedPool("router.example.test", 443, dial)
+	admitted := newAdmittedPool("router.example.test", 443, dial, 0)
 	conn, err := admitted.dialTLS(context.Background(), "tcp", admitted.addr)
 	if conn != nil {
 		t.Error("the admitted pool handed back a connection it holds no pin for")
@@ -222,7 +222,7 @@ func TestTheAdmittedPoolRefusesToDialWhileItHoldsNoPin(t *testing.T) {
 
 	// The open pool is the one an empty pin is meant for: `failMode: open` has
 	// no verdict to bind to, which is the whole of what it opts into.
-	open := newPool("router.example.test", 443, dial)
+	open := newPool("router.example.test", 443, dial, 0)
 	if open.requirePin {
 		t.Error("the open pool requires a pin, so failMode: open could never dial")
 	}
@@ -296,7 +296,7 @@ func TestARevokedConnectionIsDroppedWithoutWaitingOnTLSShutdown(t *testing.T) {
 		}
 		socket = &observableConn{Conn: inner}
 		return socket, nil
-	})
+	}, 0)
 	p.setPin(fingerprint)
 
 	conn, err := p.dialTLS(context.Background(), "tcp", p.addr)

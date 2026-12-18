@@ -249,6 +249,11 @@
           "$ref": "#/$defs/duration",
           "default": "15s",
           "description": "How long the first request waits for the initial verdict."
+        },
+        "responseHeaderTimeout": {
+          "$ref": "#/$defs/duration",
+          "default": "5m",
+          "description": "How long a proxied request waits for the upstream's response headers before the sidecar gives up on it. The only knob here that is not about verdicts: a completion flushes its headers with the first token, while a synchronous answer \u2014 POST /v1/audio/transcriptions \u2014 flushes them with the finished transcript, so the default is a ceiling on how much audio such a request may carry (SUP-1143). router-api renders this value from its own transcription deadline; raise it by hand only in front of an upstream known to answer more slowly."
         }
       }
     },
@@ -300,6 +305,9 @@
           "$ref": "#/$defs/duration"
         },
         "initialTimeout": {
+          "$ref": "#/$defs/duration"
+        },
+        "responseHeaderTimeout": {
           "$ref": "#/$defs/duration"
         }
       },

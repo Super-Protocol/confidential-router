@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Super-Protocol/confidential-router/apps/gatekeeper/pkg/attestation"
+	"github.com/Super-Protocol/confidential-router/apps/gatekeeper/pkg/config"
 )
 
 // Transport defaults. They are the connection-level half of "long-lived
@@ -21,11 +22,6 @@ import (
 const (
 	dialTimeout         = 15 * time.Second
 	tlsHandshakeTimeout = 15 * time.Second
-	// Generous on purpose: a queued completion can take minutes to produce its
-	// first token, and this deadline covers the response *headers*. It exists
-	// only so that an upstream that accepted a connection and then went silent
-	// is eventually given up on.
-	responseHeaderTimeout = 5 * time.Minute
 	// idleConnTimeout must stay below the keep-alive timeout of every upstream
 	// gateway the sidecar talks to, so that the local pool drops an idle
 	// connection before the remote end does. nginx and OpenResty close one after
@@ -106,7 +102,15 @@ type pool struct {
 // newPool builds a pool for one upstream host. An empty pin accepts whatever
 // certificate the peer presents — the unverified mode `failMode: open` opts
 // into, where there is no verdict to bind to in the first place.
-func newPool(hostname string, port int, dial DialFunc) *pool {
+//
+// responseHeaderTimeout bounds the wait for the upstream's response headers;
+// zero means [config.DefaultResponseHeaderTimeout]. It is the endpoint's own
+// knob because what counts as patient depends on what the upstream serves: a
+// completion flushes its headers with the first token, a synchronous
+// transcription only with the finished transcript, so the five minutes that
+// were hard-coded here were a ceiling on the latter nobody had declared
+// (SUP-1143).
+func newPool(hostname string, port int, dial DialFunc, responseHeaderTimeout time.Duration) *pool {
 	p := &pool{
 		hostname: hostname,
 		addr:     net.JoinHostPort(hostname, strconv.Itoa(port)),
@@ -116,6 +120,9 @@ func newPool(hostname string, port int, dial DialFunc) *pool {
 	}
 	if port != defaultHTTPSPort {
 		p.host = p.addr
+	}
+	if responseHeaderTimeout <= 0 {
+		responseHeaderTimeout = config.DefaultResponseHeaderTimeout
 	}
 	p.transport = &http.Transport{
 		DialTLSContext:        p.dialTLS,
@@ -137,8 +144,8 @@ func newPool(hostname string, port int, dial DialFunc) *pool {
 // and structurally — whatever a future reordering does to that sequence, a
 // request can no longer be forwarded as admitted over a connection the pool was
 // not holding to the attested leaf (SUP-428).
-func newAdmittedPool(hostname string, port int, dial DialFunc) *pool {
-	p := newPool(hostname, port, dial)
+func newAdmittedPool(hostname string, port int, dial DialFunc, responseHeaderTimeout time.Duration) *pool {
+	p := newPool(hostname, port, dial, responseHeaderTimeout)
 	p.requirePin = true
 	return p
 }

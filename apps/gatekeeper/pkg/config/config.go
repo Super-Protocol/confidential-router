@@ -87,8 +87,21 @@ const (
 	DefaultVerdictCacheTTL  = 60 * time.Second
 	DefaultMaxBundleAge     = 24 * time.Hour
 	DefaultInitialTimeout   = 15 * time.Second
-	DefaultLogLevel         = "info"
-	DefaultLogFormat        = "text"
+	// DefaultResponseHeaderTimeout is how long a proxied request waits for the
+	// upstream's response *headers* before the sidecar gives up on it. It is the
+	// value the transport has always hard-coded; it became a knob when the router
+	// grew a route whose answer legitimately takes longer than it (SUP-1143).
+	//
+	// Five minutes is generous for a completion, which flushes its headers as
+	// soon as the first token exists, and short for a synchronous transcription,
+	// which flushes them with the finished transcript. A sidecar in front of one
+	// of those is the hop that gives up first — the request dies here as a 502
+	// while the upstream is still decoding — so router-api derives this value
+	// from the same three numbers its own transcription deadline comes from
+	// (`transcription-limits.ts`) and writes it into the rendered config.
+	DefaultResponseHeaderTimeout = 5 * time.Minute
+	DefaultLogLevel              = "info"
+	DefaultLogFormat             = "text"
 )
 
 // Config is the whole configuration file.
@@ -179,6 +192,12 @@ type EndpointTuning struct {
 	VerdictCacheTTL  *Duration `yaml:"verdictCacheTtl,omitempty"`
 	MaxBundleAge     *Duration `yaml:"maxBundleAge,omitempty"`
 	InitialTimeout   *Duration `yaml:"initialTimeout,omitempty"`
+	// ResponseHeaderTimeout bounds the wait for the upstream's response headers
+	// on this endpoint's pool. The only tuning knob that is not about verdicts:
+	// it is a property of what the upstream serves, and a synchronous answer —
+	// a transcription — flushes its headers only when the whole answer exists
+	// (SUP-1143). See [DefaultResponseHeaderTimeout].
+	ResponseHeaderTimeout *Duration `yaml:"responseHeaderTimeout,omitempty"`
 }
 
 // Endpoint is one local listener verifying and proxying to one router hostname.
@@ -221,21 +240,23 @@ func TrustsCloud(mode string) bool {
 
 // Tuning is a fully resolved set of endpoint knobs — no inheritance left.
 type Tuning struct {
-	FailMode         string
-	ReattestInterval time.Duration
-	VerdictCacheTTL  time.Duration
-	MaxBundleAge     time.Duration
-	InitialTimeout   time.Duration
+	FailMode              string
+	ReattestInterval      time.Duration
+	VerdictCacheTTL       time.Duration
+	MaxBundleAge          time.Duration
+	InitialTimeout        time.Duration
+	ResponseHeaderTimeout time.Duration
 }
 
 // builtinTuning is the bottom precedence layer.
 func builtinTuning() Tuning {
 	return Tuning{
-		FailMode:         FailClosed,
-		ReattestInterval: DefaultReattestInterval,
-		VerdictCacheTTL:  DefaultVerdictCacheTTL,
-		MaxBundleAge:     DefaultMaxBundleAge,
-		InitialTimeout:   DefaultInitialTimeout,
+		FailMode:              FailClosed,
+		ReattestInterval:      DefaultReattestInterval,
+		VerdictCacheTTL:       DefaultVerdictCacheTTL,
+		MaxBundleAge:          DefaultMaxBundleAge,
+		InitialTimeout:        DefaultInitialTimeout,
+		ResponseHeaderTimeout: DefaultResponseHeaderTimeout,
 	}
 }
 
@@ -255,6 +276,9 @@ func (t Tuning) apply(layer EndpointTuning) Tuning {
 	}
 	if layer.InitialTimeout != nil {
 		t.InitialTimeout = layer.InitialTimeout.Std()
+	}
+	if layer.ResponseHeaderTimeout != nil {
+		t.ResponseHeaderTimeout = layer.ResponseHeaderTimeout.Std()
 	}
 	return t
 }

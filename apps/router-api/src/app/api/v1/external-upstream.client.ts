@@ -23,6 +23,12 @@ export interface ExternalUpstreamRequest {
   stream: boolean;
   /** Aborted when the client hangs up or the read goes idle. */
   signal: AbortSignal;
+  /**
+   * Overrides {@link ExternalUpstreamClient.responseDeadlineMs} for this one
+   * request — the transcription route and nothing else (SUP-1143). See
+   * `transcription-limits.ts`.
+   */
+  responseTimeoutMs?: number;
 }
 
 /**
@@ -65,6 +71,16 @@ export class ExternalUpstreamClient {
     return this.config.externalEndpoints.readTimeout;
   }
 
+  /**
+   * The configured deadline for a whole answer on this leg: `connectTimeout +
+   * readTimeout`. Exposed so the transcription route can extend it rather than
+   * re-derive it (SUP-1143).
+   */
+  get responseDeadlineMs(): number {
+    const { connectTimeout, readTimeout } = this.config.externalEndpoints;
+    return connectTimeout + readTimeout;
+  }
+
   async send(request: ExternalUpstreamRequest): Promise<Response> {
     const { endpoint, external } = request.model;
     const url = `${external.baseUrl.replace(/\/+$/, '')}${request.path}`;
@@ -83,8 +99,10 @@ export class ExternalUpstreamClient {
       // `connectTimeout + readTimeout`: one deadline has to cover both the
       // sidecar accepting on loopback and the upstream in the other cloud
       // producing something to answer with — which for a non-streaming completion
-      // is the whole generation. See `UpstreamCall.responseTimeoutMs` (SUP-339).
-      responseTimeoutMs: this.config.externalEndpoints.connectTimeout + this.config.externalEndpoints.readTimeout,
+      // is the whole generation. See `UpstreamCall.responseTimeoutMs` (SUP-339). A
+      // transcription brings its own, longer figure, derived from the audio it
+      // carries (SUP-1143).
+      responseTimeoutMs: request.responseTimeoutMs ?? this.responseDeadlineMs,
       signal: request.signal,
       // This leg, and only this leg (SUP-917): an external endpoint is reached
       // through another deployment's gateway and ingress, and a 5xx those write

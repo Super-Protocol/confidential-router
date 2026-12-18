@@ -31,6 +31,9 @@ function input(overrides: Partial<SidecarConfigInput> = {}): SidecarConfigInput 
     trustedMeasurements: [MEASUREMENT_B, MEASUREMENT_A],
     adminListen: '127.0.0.1:9465',
     reattestIntervalMs: 600_000,
+    // The worst case the gateway allows for a transcription, at the shipped
+    // defaults: `30s + 300 × 1` (SUP-1143).
+    responseHeaderTimeoutMs: 330_000,
     ...overrides,
   };
 }
@@ -41,6 +44,20 @@ describe('the rendered sidecar config', () => {
     // it is committed and readable rather than inlined: a change to it is a
     // change to the seam, and should look like one in a diff.
     await expect(renderSidecarConfig(input())).toMatchFileSnapshot('./testdata/sidecar-config.golden.yaml');
+  });
+
+  /**
+   * SUP-1143. The sidecar's own default allows five minutes for an upstream's
+   * response headers, and a synchronous transcription flushes its headers with
+   * the finished transcript — so left at that default the sidecar was the hop
+   * that gave up first, answering `502` while the upstream was still decoding
+   * and making the gateway's own deadline unreachable past five minutes.
+   */
+  it('renders the response-header deadline the gateway needs, not the sidecar’s own default', () => {
+    const document = buildSidecarConfig(input({ responseHeaderTimeoutMs: 630_000 }));
+
+    expect(document.defaults.responseHeaderTimeout).toBe('630s');
+    expect(buildSidecarConfig(input()).defaults.responseHeaderTimeout).toBe('330s');
   });
 
   it('renders every endpoint two-factor: the listed cloud and its own approved deployment', () => {

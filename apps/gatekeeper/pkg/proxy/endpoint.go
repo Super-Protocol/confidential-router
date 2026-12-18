@@ -184,8 +184,8 @@ func newEndpoint(sup *Supervisor, spec config.Endpoint, tuning config.Tuning) (*
 		hostname:     hostname,
 		port:         port,
 		tuning:       tuning,
-		admittedPool: newAdmittedPool(hostname, port, sup.opts.Dial),
-		openPool:     newPool(hostname, port, sup.opts.Dial),
+		admittedPool: newAdmittedPool(hostname, port, sup.opts.Dial, tuning.ResponseHeaderTimeout),
+		openPool:     newPool(hostname, port, sup.opts.Dial, tuning.ResponseHeaderTimeout),
 		firstVerdict: make(chan struct{}),
 		wanted:       true,
 	}

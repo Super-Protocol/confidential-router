@@ -39,6 +39,14 @@ backends:
     connectTimeout: 5s
     readTimeout: 120s
 
+# The synchronous transcription route's own promise, in seconds of audio. Audio
+# longer than this is refused at admission instead of timing out on a deadline
+# meant for a chat completion's first token (SUP-1143).
+transcription:
+  maxAudioSeconds: 300
+  realTimeFactor: 1
+  startupAllowance: 30s
+
 # The router hostnames the platform publishes evidence for (ADR-002), and the
 # models they serve. Empty in development: there is nothing to attest on a
 # laptop, and /v1 answers model_not_found until a model is listed. See

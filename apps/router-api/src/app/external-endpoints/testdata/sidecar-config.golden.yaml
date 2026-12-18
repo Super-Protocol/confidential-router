@@ -11,6 +11,7 @@ defaults:
   reattestInterval: 10m
   verdictCacheTtl: 60s
   maxBundleAge: 24h
+  responseHeaderTimeout: 330s
 admin:
   listen: 127.0.0.1:9465
 endpoints:

@@ -37,6 +37,12 @@ import {
   relayStream,
   type StreamFailure,
 } from './stream-relay.js';
+import {
+  assertTranscribableLength,
+  type TranscriptionLimits,
+  transcriptionDeadlineMs,
+  transcriptionTimeoutMessage,
+} from './transcription-limits.js';
 import { describeUpstreamError, readUpstreamError, upstreamFailureOf } from './upstream-failure.js';
 import { UpstreamTimeoutError } from './upstream-fetch.js';
 
@@ -91,6 +97,22 @@ export class GatewayService {
     }
     const body = upload ? { ...upload.fields } : bodyOf(request);
     const model = this.resolveAndReport(kind, body, auth);
+    // Read once, here, and carried on the context, because three things need the
+    // same figure and none of them is here: the admission ceiling just below, the
+    // deadline derived for this request (SUP-1143), and the meter's fallback for
+    // an upstream that answered without a `duration` — which runs after
+    // `releaseUploadBytes` has dropped the bytes it was read from (SUP-1142).
+    // Container headers only, a few dozen reads of a fixed-size structure
+    // (`audio-duration.ts`), so paying for it on every transcription rather than
+    // only on the ones that end up needing it costs nothing measurable.
+    const uploadAudioSeconds = upload?.file ? audioDurationSeconds(upload.file.bytes, upload.file.filename) : null;
+    if (upload) {
+      // Beside the `stream` and subtitle-format refusals in order and in spirit:
+      // before `admit`, so audio this router cannot finish costs no rate-limit
+      // slot and leaves no metering row, and with a reason the caller can act on
+      // rather than a deadline expiry that reads as a backend fault.
+      assertTranscribableLength(uploadAudioSeconds, this.config.transcription);
+    }
     // The legacy route for a chat-only model is served here rather than refused
     // (SUP-450): the prompt becomes a chat request, and the answer is translated
     // back on the way out. Beside `resolve` and before `admit`, because an
@@ -120,13 +142,7 @@ export class GatewayService {
       auth,
       body: upstreamBody,
       upload,
-      // Read here rather than where the meter needs it, because by then the bytes
-      // are gone: the container header is read once, on the way in, and the
-      // figure travels on the context. A few dozen reads of a fixed-size
-      // structure either way (`audio-duration.ts`), so paying for it on every
-      // transcription rather than only on the ones whose upstream forgot its
-      // `duration` costs nothing measurable.
-      uploadAudioSeconds: upload?.file ? audioDurationSeconds(upload.file.bytes, upload.file.filename) : null,
+      uploadAudioSeconds,
       stream,
       upstreamPath: bridged ? UPSTREAM_PATHS.chat : UPSTREAM_PATHS[kind],
       bridged,
@@ -156,6 +172,19 @@ export class GatewayService {
 
     const leg = externalOf(model);
     const abort = new AbortController();
+
+    // The one route that sets its own deadline. Everywhere else the configured
+    // `connectTimeout + readTimeout` bounds the wait for response *headers*, which
+    // a stream delivers early; a transcription has no stream, so that same number
+    // would bound the whole decode and cut off audio this route had already
+    // accepted (SUP-1143).
+    const responseTimeoutMs = upload
+      ? transcriptionDeadlineMs({
+          legTimeoutMs: leg ? this.external.responseDeadlineMs : this.upstream.responseDeadlineMs,
+          audioSeconds: uploadAudioSeconds,
+          limits: this.config.transcription,
+        })
+      : undefined;
 
     // A streamed request that waits too long gets its stream opened anyway, so
     // the router rather than an impatient proxy decides how this request ends.
@@ -212,6 +241,7 @@ export class GatewayService {
             raw,
             stream,
             signal: abort.signal,
+            responseTimeoutMs,
           })
         : await this.upstream.send({
             path: context.upstreamPath,
@@ -220,6 +250,7 @@ export class GatewayService {
             generationId: context.generationId,
             stream,
             signal: abort.signal,
+            responseTimeoutMs,
           });
     } catch (error) {
       releaseSocket();
@@ -228,7 +259,10 @@ export class GatewayService {
       }
       // Nothing was forwarded, and which failure this was decides who the caller
       // is told to look at — see `transportFailureOf`.
-      return this.endBeforeTokens({ context, response, pending }, transportFailureOf(error));
+      return this.endBeforeTokens(
+        { context, response, pending },
+        transportFailureOf(error, context, this.config.transcription),
+      );
     }
     releaseSocket();
     if (clientLeft) {
@@ -662,12 +696,31 @@ function finishReasonOfBody(payload: unknown): string | null {
  * that was answering the same prompt fine one hop over. Only a genuine transport
  * failure — refused, reset, unresolvable — is `backend_unavailable`.
  */
-function transportFailureOf(error: unknown): OpenAiApiError {
+function transportFailureOf(
+  error: unknown,
+  context: GatewayContext,
+  transcription: TranscriptionLimits,
+): OpenAiApiError {
   if (error instanceof OpenAiApiError) {
     return error;
   }
   if (error instanceof UpstreamTimeoutError) {
-    return openAiErrors.upstreamTimeout(error.message);
+    // The generic sentence is about a backend that has not started answering,
+    // which is a true description of every route but this one: a transcription is
+    // answered in one body, and the deadline it ran out of is this route's own
+    // promise rather than a chat default (SUP-1143).
+    return openAiErrors.upstreamTimeout(
+      context.kind === 'transcription'
+        ? transcriptionTimeoutMessage(
+            {
+              audioSeconds: context.uploadAudioSeconds,
+              deadlineMs: error.timeoutMs,
+              limits: transcription,
+            },
+            context.model.id,
+          )
+        : error.message,
+    );
   }
   return openAiErrors.backendUnavailable(
     `The model backend is unreachable: ${error instanceof Error ? error.message : String(error)}`,

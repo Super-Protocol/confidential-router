@@ -151,6 +151,32 @@
         }
       }
     },
+    "transcription": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What POST /v1/audio/transcriptions promises, in seconds of audio. The route is synchronous, so the leg's connectTimeout + readTimeout would otherwise bound a whole decode and act as an undeclared duration ceiling (SUP-1143). Audio longer than maxAudioSeconds is refused at admission with 400 audio_too_long; what is admitted gets a deadline of startupAllowance + seconds x realTimeFactor, never below the leg's own. The three together may not promise a request longer than 1h.",
+      "properties": {
+        "maxAudioSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "default": 300,
+          "description": "Longest recording one request may carry, in seconds of audio. Published as max_audio_seconds on every transcription model in GET /v1/models."
+        },
+        "realTimeFactor": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "default": 1,
+          "description": "Declared worst case, in wall-clock seconds per second of audio. Measured at 0.50-0.64 for whisper-large-v3-turbo int8 on four CPU threads (SUP-1129)."
+        },
+        "startupAllowance": {
+          "$ref": "#/$defs/duration",
+          "default": "30s",
+          "description": "The fixed cost of a request before any audio is decoded - about 12s on the measured deployment."
+        }
+      }
+    },
     "endpoints": {
       "type": "array",
       "minItems": 1,

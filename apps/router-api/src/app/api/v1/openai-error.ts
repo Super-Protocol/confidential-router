@@ -111,6 +111,26 @@ export const openAiErrors = {
     }),
 
   /**
+   * The upload is a longer recording than this router transcribes (SUP-1143).
+   *
+   * The audio analogue of {@link contextLengthExceeded}, and the same 400 for the
+   * same reason: the request has to change, and the client is the only party that
+   * can change it. Not `request_too_large` — that one is about bytes, and this
+   * route's binding limit is time. A 25 MiB upload can be 13 minutes of WAV or the
+   * better part of an hour of MP3, so a client that respected the size limit and
+   * hears nothing about duration learns the real ceiling from a `504` it cannot
+   * act on, which is what this refusal exists to replace.
+   */
+  audioTooLong: (message: string) =>
+    new OpenAiApiError({
+      status: 400,
+      type: 'invalid_request_error',
+      code: 'audio_too_long',
+      message,
+      param: 'file',
+    }),
+
+  /**
    * The upstream read the request and called it invalid — so the client hears a
    * 4xx, with the upstream's own wording.
    *

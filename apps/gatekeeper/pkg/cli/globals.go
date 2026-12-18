@@ -51,6 +51,8 @@ var persistentFlags = []struct {
 		func(o *config.Overrides) *string { return &o.MaxBundleAge }},
 	{"initial-timeout", "how long the first request waits for a verdict, e.g. 15s",
 		func(o *config.Overrides) *string { return &o.InitialTimeout }},
+	{"response-header-timeout", "how long a proxied request waits for the upstream's response headers, e.g. 5m",
+		func(o *config.Overrides) *string { return &o.ResponseHeaderTimeout }},
 }
 
 func (g *globals) register(fs *pflag.FlagSet) {

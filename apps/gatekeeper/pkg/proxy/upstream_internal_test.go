@@ -83,7 +83,7 @@ func TestDialRefusesAConnectionWhosePinChangedDuringTheHandshake(t *testing.T) {
 		close(started)
 		<-resume
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
-	})
+	}, 0)
 
 	type result struct {
 		conn net.Conn
@@ -128,7 +128,7 @@ func TestDialKeepsAConnectionThePinChangedToDuringTheHandshake(t *testing.T) {
 		close(started)
 		<-resume
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
-	})
+	}, 0)
 
 	type result struct {
 		conn net.Conn
@@ -169,7 +169,7 @@ func TestDialIsSafeWhileThePinIsChanging(t *testing.T) {
 	addr, fingerprint := testTLSServer(t)
 	p := newPool("router.example.test", 443, func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
-	})
+	}, 0)
 
 	// Dials and re-pins overlap for real, which is what gives the race detector
 	// something to look at.
