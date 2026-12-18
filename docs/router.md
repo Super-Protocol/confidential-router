@@ -106,13 +106,27 @@ transcription model in `GET /v1/models`, and what is admitted is given
 `startupAllowance + seconds × realTimeFactor`, never less than the leg's own
 timeout (SUP-1143).
 
-Raise `maxAudioSeconds` only together with the hop in front of this deployment:
-the derived deadline is how long one HTTP request hangs, and an ingress that gives
-up first answers its own `504` with none of the router's error vocabulary in it.
-The boot refuses a combination promising more than an hour. Lower `realTimeFactor`
-only on a deployment that has *measured* its upstream — the figure on a busy node
-is worse than on an idle one, and this number is the one that decides whether an
-admitted recording gets enough time.
+These three numbers also retune the hop in front of the upstream. The egress
+sidecar allows five minutes for an upstream's response headers by default, and a
+synchronous transcription flushes its headers with the finished transcript — so
+left alone the sidecar would give up first and answer `502` while the model was
+still decoding. router-api therefore renders
+`defaults.responseHeaderTimeout = startupAllowance + maxAudioSeconds × realTimeFactor`
+(floored at the leg timeout) into the gatekeeper config it writes for the sidecar,
+on every boot and every admin mutation. Two things follow: the **sidecar image
+must come from the same build as router-api** — the gatekeeper config rejects
+unknown fields, so an older sidecar refuses to start on the rendered file — and a
+**gatekeeper on a user's own machine** is nobody's render: a client transcribing
+long recordings sets `responseHeaderTimeout` in its own config
+(`docs/gatekeeper.md`).
+
+Raise `maxAudioSeconds` deliberately: the derived deadline is how long one HTTP
+request hangs, and every hop has to hold it (the Swarm gateway's openresty holds
+3600 s, so the ingress is not the binding one today). The boot refuses a
+combination promising more than an hour. Lower `realTimeFactor` only on a
+deployment that has *measured* its upstream — the figure on a busy node is worse
+than on an idle one, and this number is the one that decides whether an admitted
+recording gets enough time.
 
 **`endpoints[]`** are the router's own hostnames — the things a gatekeeper
 attests. The platform publishes `/.well-known/swarm-evidence` for each of them;

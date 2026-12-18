@@ -414,6 +414,7 @@ func validateTuning(p *problems, name namer, t EndpointTuning) {
 		{"verdictCacheTtl", t.VerdictCacheTTL},
 		{"maxBundleAge", t.MaxBundleAge},
 		{"initialTimeout", t.InitialTimeout},
+		{"responseHeaderTimeout", t.ResponseHeaderTimeout},
 	} {
 		if d.value != nil && *d.value <= 0 {
 			p.addf(name(d.field), "must be greater than zero")

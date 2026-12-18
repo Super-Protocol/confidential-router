@@ -340,6 +340,19 @@ serves a few threads and a voice note queued behind a long recording waits for t
 together may not promise a request longer than an hour — the boot refuses that, because no ingress in
 front of this deployment would hold the connection.
 
+**Every hop in front of the upstream is derived from the same three numbers**, or the deadline above
+never gets to fire and the caller is answered by whichever hop gave up first. The one that did was the
+**egress sidecar**: its transport allowed five minutes for an upstream's response headers
+(`apps/gatekeeper/pkg/proxy/upstream.go`), which is a deadline on the whole decode for an answer that
+arrives in one piece, so a transcription past five minutes came back as `502 backend_unavailable` while
+the upstream was still working. `responseHeaderTimeout` is therefore a gatekeeper tuning knob (default
+unchanged, `5m`), and `sidecar-config.ts` renders `defaults.responseHeaderTimeout` as the worst case this
+route ever waits — `startupAllowance + maxAudioSeconds × realTimeFactor`, floored at the leg timeout — so
+retuning the `transcription` section retunes the sidecar with it. A **gatekeeper on a user's own machine**
+is not rendered by anything and has the same default: a client transcribing recordings longer than five
+minutes of decode raises `responseHeaderTimeout` in its own config (`docs/gatekeeper.md`). The ingress is
+not the binding hop — the Swarm gateway's openresty holds 3600 s.
+
 The audio's duration is read from the upload's container header, the same read the meter falls back on
 (**Metering** below) — WAV, MP3, Ogg/Opus, FLAC and MP4/M4A. A container this router has no reader for,
 WebM among them, is **served**, not refused: turning a reader gap into a 400 would refuse uploads this
@@ -897,6 +910,13 @@ the sidecar passes that header through untouched and holds no credential of its 
 longer deadline from the audio it carries, because its answer is one body rather than a stream that
 starts early (SUP-1143; see `POST /v1/audio/transcriptions` above). The same override applies on the
 LiteLLM leg.
+
+The sidecar has a deadline of its own on the same request, and router-api writes it: the rendered
+gatekeeper config carries `defaults.responseHeaderTimeout` equal to the worst case the transcription route
+allows. Two consequences worth knowing. The sidecar image and the router-api image **ship as one set** —
+the gatekeeper config decoder rejects unknown fields, so a sidecar built before this key existed refuses
+to start on the rendered file, fail-closed. And a deployment that retunes `transcription` gets a sidecar
+retuned with it on the next render, which is every admin mutation and every boot.
 
 `POST /v1/audio/transcriptions` is the one that does not carry `content-type: application/json`: the
 client's own `multipart/form-data` content type travels with it, boundary included, and the body is the

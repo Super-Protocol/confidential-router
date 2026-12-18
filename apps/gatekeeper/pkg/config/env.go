@@ -13,15 +13,16 @@ const envPrefix = "CR_GATEKEEPER_"
 // Overrides is the command-line layer. Only non-empty fields are applied, which
 // is why [RegisterFlags] reports flags that were not passed as empty.
 type Overrides struct {
-	ConfigPath       string
-	LogLevel         string
-	LogFormat        string
-	MetricsListen    string
-	FailMode         string
-	ReattestInterval string
-	VerdictCacheTTL  string
-	MaxBundleAge     string
-	InitialTimeout   string
+	ConfigPath            string
+	LogLevel              string
+	LogFormat             string
+	MetricsListen         string
+	FailMode              string
+	ReattestInterval      string
+	VerdictCacheTTL       string
+	MaxBundleAge          string
+	InitialTimeout        string
+	ResponseHeaderTimeout string
 }
 
 // overlay is a tuning layer applied on top of the file: one global set plus
@@ -64,6 +65,9 @@ var tuningFields = []tuningField{
 	{"verdictCacheTtl", "VERDICT_CACHE_TTL", "verdict-cache-ttl", func(t *EndpointTuning, v string) error { return setDuration(&t.VerdictCacheTTL, v) }},
 	{"maxBundleAge", "MAX_BUNDLE_AGE", "max-bundle-age", func(t *EndpointTuning, v string) error { return setDuration(&t.MaxBundleAge, v) }},
 	{"initialTimeout", "INITIAL_TIMEOUT", "initial-timeout", func(t *EndpointTuning, v string) error { return setDuration(&t.InitialTimeout, v) }},
+	{"responseHeaderTimeout", "RESPONSE_HEADER_TIMEOUT", "response-header-timeout", func(t *EndpointTuning, v string) error {
+		return setDuration(&t.ResponseHeaderTimeout, v)
+	}},
 	{"failMode", "FAIL_MODE", "fail-mode", func(t *EndpointTuning, v string) error { t.FailMode = v; return nil }},
 }
 
@@ -130,11 +134,13 @@ func parseEnviron(environ []string) map[string]string {
 //	CR_GATEKEEPER_VERDICT_CACHE_TTL             every endpoint
 //	CR_GATEKEEPER_MAX_BUNDLE_AGE                every endpoint
 //	CR_GATEKEEPER_INITIAL_TIMEOUT               every endpoint
+//	CR_GATEKEEPER_RESPONSE_HEADER_TIMEOUT       every endpoint
 //	CR_GATEKEEPER_ENDPOINT_<NAME>_LISTEN        one endpoint (<NAME> upper-cased, - → _)
 //	CR_GATEKEEPER_ENDPOINT_<NAME>_UPSTREAM
 //	CR_GATEKEEPER_ENDPOINT_<NAME>_TRUSTED_EVIDENCE   comma-separated pins, replacing the list
 //	CR_GATEKEEPER_ENDPOINT_<NAME>_FAIL_MODE / _REATTEST_INTERVAL / _VERDICT_CACHE_TTL /
-//	CR_GATEKEEPER_ENDPOINT_<NAME>_MAX_BUNDLE_AGE / _INITIAL_TIMEOUT
+//	CR_GATEKEEPER_ENDPOINT_<NAME>_MAX_BUNDLE_AGE / _INITIAL_TIMEOUT /
+//	CR_GATEKEEPER_ENDPOINT_<NAME>_RESPONSE_HEADER_TIMEOUT
 //
 // An unknown CR_GATEKEEPER_* name is an error rather than a no-op: a typo in a
 // deployment unit must not silently leave the old value in place.
@@ -286,10 +292,11 @@ func (c *Config) applyOverrides(o Overrides) error {
 		t.FailMode = o.FailMode
 	}
 	byYAML := map[string]string{
-		"reattestInterval": o.ReattestInterval,
-		"verdictCacheTtl":  o.VerdictCacheTTL,
-		"maxBundleAge":     o.MaxBundleAge,
-		"initialTimeout":   o.InitialTimeout,
+		"reattestInterval":      o.ReattestInterval,
+		"verdictCacheTtl":       o.VerdictCacheTTL,
+		"maxBundleAge":          o.MaxBundleAge,
+		"initialTimeout":        o.InitialTimeout,
+		"responseHeaderTimeout": o.ResponseHeaderTimeout,
 	}
 	for _, f := range tuningFields {
 		value := byYAML[f.yaml]

@@ -5,6 +5,7 @@ import {
   type TranscriptionLimits,
   transcriptionDeadlineMs,
   transcriptionTimeoutMessage,
+  worstCaseTranscriptionDeadlineMs,
 } from './transcription-limits.js';
 
 /**
@@ -110,6 +111,37 @@ describe('the deadline one transcription is given', () => {
     const slow: TranscriptionLimits = { ...LIMITS, realTimeFactor: 2 };
 
     expect(transcriptionDeadlineMs({ legTimeoutMs: LEG_MS, audioSeconds: 300, limits: slow })).toBe(630_000);
+  });
+});
+
+/**
+ * Every hop in front of the upstream has to be at least as patient as the
+ * gateway, or the gateway's deadline never fires. The egress sidecar was the one
+ * that was not: its transport allowed five minutes for response headers, which a
+ * synchronous transcription flushes with the finished transcript, so it answered
+ * `502` while the upstream was still decoding (SUP-1143, CTO pre-review of
+ * PR #204). `sidecar-config.ts` renders this figure into its config.
+ */
+describe('the worst case the route ever waits', () => {
+  it('is the deadline of the longest recording the route admits', () => {
+    expect(worstCaseTranscriptionDeadlineMs(LEG_MS, LIMITS)).toBe(330_000);
+    expect(worstCaseTranscriptionDeadlineMs(LEG_MS, { ...LIMITS, maxAudioSeconds: 900, realTimeFactor: 2 })).toBe(
+      1_830_000,
+    );
+  });
+
+  it('is the same number the gateway arms for an upload it cannot measure', () => {
+    // One function, so the figure the sidecar is configured with and the figure
+    // the gateway waits for cannot drift apart.
+    expect(worstCaseTranscriptionDeadlineMs(LEG_MS, LIMITS)).toBe(
+      transcriptionDeadlineMs({ legTimeoutMs: LEG_MS, audioSeconds: null, limits: LIMITS }),
+    );
+  });
+
+  it('never drops below the leg the gateway itself waits on', () => {
+    expect(worstCaseTranscriptionDeadlineMs(LEG_MS, { ...LIMITS, maxAudioSeconds: 1, realTimeFactor: 0.1 })).toBe(
+      LEG_MS,
+    );
   });
 });
 

@@ -128,6 +128,7 @@ defaults:
   verdictCacheTtl: 60s      # how long an on-demand re-check reuses a verdict
   maxBundleAge: 24h         # a bundle older than this is stale
   initialTimeout: 15s       # how long the first request waits for a verdict
+  responseHeaderTimeout: 5m # how long a proxied request waits for the upstream's headers
 
 endpoints:
   - name: llama-33-70b
@@ -170,6 +171,33 @@ Every tuning knob also has an environment override, globally
 ```
 built-in defaults → the file → CR_GATEKEEPER_* → command-line flags
 ```
+
+### `responseHeaderTimeout` — the one knob that is not about verdicts
+
+How long a proxied request waits for the upstream's **response headers** before
+the gatekeeper gives up on it and answers `502`. Five minutes by default, which
+is generous for a completion — it flushes its headers as soon as the first token
+exists — and is a hard ceiling for an answer that arrives in one piece.
+
+`POST /v1/audio/transcriptions` is that kind of answer: the router asks the
+speech engine for the whole transcript and the headers come with it, so an
+upload whose decode takes longer than this dies here, however patient the router
+and the ingress are (SUP-1143). The egress sidecar inside a router deployment no
+longer has to be retuned by hand — router-api renders `defaults.responseHeaderTimeout`
+from its own `transcription` settings — but **a gatekeeper on your own machine
+does**: if you transcribe long recordings through one, raise it to at least the
+router's own ceiling, which `GET /v1/models` publishes as `max_audio_seconds`
+multiplied by however long your endpoint takes per second of audio.
+
+```yaml
+defaults:
+  responseHeaderTimeout: 10m        # or per endpoint, like every other knob
+```
+
+Equivalently `CR_GATEKEEPER_RESPONSE_HEADER_TIMEOUT=10m`, or
+`--response-header-timeout 10m`. It bounds the headers only: nothing here ever
+puts a deadline on a response body, because a streamed completion legitimately
+takes minutes.
 
 ### `trustedEvidence` — what you are actually pinning
 

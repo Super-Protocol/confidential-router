@@ -25,6 +25,8 @@ func RegisterFlags(fs *flag.FlagSet) func() Overrides {
 		{"verdict-cache-ttl", "how long an on-demand re-check reuses a verdict, e.g. 60s", &parsed.VerdictCacheTTL},
 		{"max-bundle-age", "reject bundles older than this, e.g. 24h", &parsed.MaxBundleAge},
 		{"initial-timeout", "how long the first request waits for a verdict, e.g. 15s", &parsed.InitialTimeout},
+		{"response-header-timeout", "how long a proxied request waits for the upstream's response headers, e.g. 5m",
+			&parsed.ResponseHeaderTimeout},
 	}
 	for _, b := range bindings {
 		fs.StringVar(b.field, b.name, "", b.usage)
@@ -38,6 +40,7 @@ func RegisterFlags(fs *flag.FlagSet) func() Overrides {
 		outFields := []*string{
 			&out.ConfigPath, &out.LogLevel, &out.LogFormat, &out.MetricsListen, &out.FailMode,
 			&out.ReattestInterval, &out.VerdictCacheTTL, &out.MaxBundleAge, &out.InitialTimeout,
+			&out.ResponseHeaderTimeout,
 		}
 		for i, b := range bindings {
 			if passed[b.name] {

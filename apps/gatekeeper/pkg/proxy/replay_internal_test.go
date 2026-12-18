@@ -35,7 +35,7 @@ func TestIdleConnectionsAreDroppedBeforeAGatewayDropsThem(t *testing.T) {
 		t.Fatalf("idleConnTimeout = %s, want it below the gateway keep-alive floor (%s)",
 			idleConnTimeout, gatewayKeepAliveFloor)
 	}
-	p := newPool("router.example.test", 443, nil)
+	p := newPool("router.example.test", 443, nil, 0)
 	if p.transport.IdleConnTimeout != idleConnTimeout {
 		t.Errorf("transport IdleConnTimeout = %s, want %s", p.transport.IdleConnTimeout, idleConnTimeout)
 	}
@@ -163,7 +163,7 @@ func mustOK(t *testing.T, rt http.RoundTripper, u *replayUpstream, body string) 
 func TestAStaleKeepAliveConnectionFailsTheBareTransport(t *testing.T) {
 	// The reproduction, pinned: without the replay this is the 502 users saw.
 	u := newReplayUpstream(t, nil)
-	p := newPool("router.example.test", 443, u.dial)
+	p := newPool("router.example.test", 443, u.dial, 0)
 	mustOK(t, p.transport, u, `{"n":1}`)
 
 	u.goStale()
@@ -179,7 +179,7 @@ func TestAStaleKeepAliveConnectionFailsTheBareTransport(t *testing.T) {
 
 func TestAStaleKeepAliveConnectionIsReplayedOnAFreshOne(t *testing.T) {
 	u := newReplayUpstream(t, nil)
-	p := newPool("router.example.test", 443, u.dial)
+	p := newPool("router.example.test", 443, u.dial, 0)
 	var replays []error
 	p.roundTripper.onReplay = func(err error) { replays = append(replays, err) }
 
@@ -210,7 +210,7 @@ const replayCredential = "Bearer sk-tee-v1-0123456789abcdef"
 // the exact shape a tester reported, and indistinguishable from a bad key.
 func TestAReplayCarriesTheCredential(t *testing.T) {
 	u := newReplayUpstream(t, nil)
-	p := newPool("router.example.test", 443, u.dial)
+	p := newPool("router.example.test", 443, u.dial, 0)
 
 	mustOK(t, p.roundTripper, u, `{"n":1}`)
 	u.goStale()
@@ -233,7 +233,7 @@ func TestAReplayResendsALargeBodyFromItsFirstByte(t *testing.T) {
 	// and the replay must still send all of it, in order.
 	large := strings.Repeat("0123456789abcdef", (1<<20)/16)
 	u := newReplayUpstream(t, nil)
-	p := newPool("router.example.test", 443, u.dial)
+	p := newPool("router.example.test", 443, u.dial, 0)
 
 	mustOK(t, p.roundTripper, u, "warm")
 	u.goStale()
@@ -256,7 +256,7 @@ func TestARequestThatReachedTheUpstreamIsNeverReplayed(t *testing.T) {
 			_ = conn.Close()
 		}
 	})
-	p := newPool("router.example.test", 443, u.dial)
+	p := newPool("router.example.test", 443, u.dial, 0)
 	p.roundTripper.onReplay = func(err error) { t.Errorf("replayed after the upstream took the request: %v", err) }
 
 	resp, err := post(t, p.roundTripper, u, `{"n":1}`)
@@ -279,7 +279,7 @@ func TestAStreamThatBreaksMidResponseIsNeverReplayed(t *testing.T) {
 			_ = conn.Close()
 		}
 	})
-	p := newPool("router.example.test", 443, u.dial)
+	p := newPool("router.example.test", 443, u.dial, 0)
 	p.roundTripper.onReplay = func(err error) { t.Errorf("replayed a stream already under way: %v", err) }
 
 	resp, err := post(t, p.roundTripper, u, `{"stream":true}`)
@@ -297,7 +297,7 @@ func TestAStreamThatBreaksMidResponseIsNeverReplayed(t *testing.T) {
 
 func TestAFailedHandshakeIsRetriedOnce(t *testing.T) {
 	u := newReplayUpstream(t, nil)
-	p := newPool("router.example.test", 443, u.dial)
+	p := newPool("router.example.test", 443, u.dial, 0)
 
 	u.failDial.Store(1)
 	mustOK(t, p.roundTripper, u, `{"n":1}`)
@@ -320,7 +320,7 @@ func TestAFailedHandshakeIsRetriedOnce(t *testing.T) {
 
 func TestACertificateMismatchIsNotReplayed(t *testing.T) {
 	u := newReplayUpstream(t, nil)
-	p := newPool("router.example.test", 443, u.dial)
+	p := newPool("router.example.test", 443, u.dial, 0)
 	p.setPin(attestation.SHA256Fingerprint([]byte("the attested certificate")))
 
 	resp, err := post(t, p.roundTripper, u, `{"n":1}`)

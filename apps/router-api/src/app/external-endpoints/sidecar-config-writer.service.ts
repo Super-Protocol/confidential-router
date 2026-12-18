@@ -4,6 +4,7 @@ import { Inject, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs
 import { ConfigType } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { worstCaseTranscriptionDeadlineMs } from '../api/v1/transcription-limits.js';
 import { routerConfig } from '../config.js';
 import { ExternalEndpoint } from '../db/entities/external-endpoint.entity.js';
 import { TrustedMeasurement } from '../db/entities/trusted-measurement.entity.js';
@@ -82,6 +83,13 @@ export class SidecarConfigWriterService implements OnApplicationBootstrap {
       trustedMeasurements: measurements.map((row) => row.measurement),
       adminListen: this.config.externalEndpoints.adminListen,
       reattestIntervalMs: this.config.externalEndpoints.reattestInterval,
+      // The sidecar has to outlast the gateway's own deadline for the longest
+      // recording this router admits, or it answers `502` while the upstream is
+      // still decoding and the route's deadline never fires (SUP-1143).
+      responseHeaderTimeoutMs: worstCaseTranscriptionDeadlineMs(
+        this.config.externalEndpoints.connectTimeout + this.config.externalEndpoints.readTimeout,
+        this.config.transcription,
+      ),
     });
 
     const changed = await this.writeIfChanged(rendered);

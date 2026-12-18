@@ -22,6 +22,13 @@ import { dump } from 'js-yaml';
  *  - **`failMode: closed` on every endpoint.** Decision 5. There is no setting
  *    that renders `open`, because an external upstream proxied without a verdict
  *    is the one thing this feature exists to prevent.
+ *  - **`defaults.responseHeaderTimeout` derived, not defaulted** (SUP-1143). The
+ *    sidecar's own default allows five minutes for an upstream's response
+ *    headers, and `POST /v1/audio/transcriptions` flushes its headers with the
+ *    finished transcript — so that default was a ceiling on how much audio the
+ *    route could carry, one hop further out than the deadline the gateway arms.
+ *    The rendered value is the worst case the gateway itself allows, which is
+ *    what keeps the sidecar from being the hop that gives up first.
  *  - **no secrets.** The upstream API key is injected by router-api on the egress
  *    leg and the sidecar passes `Authorization` through untouched (ADR-003 §8), so
  *    the rendered file is readable without being sensitive. `rendersNoSecrets` in
@@ -57,13 +64,33 @@ export interface SidecarConfigInput {
   adminListen: string;
   /** Milliseconds; rendered in the Go duration grammar the config uses. */
   reattestIntervalMs: number;
+  /**
+   * How long the sidecar waits for an upstream's response headers, in
+   * milliseconds (SUP-1143).
+   *
+   * Rendered rather than left to the sidecar's own five-minute default because
+   * the sidecar is the hop in front of the upstream that gives up first, and one
+   * of this router's routes legitimately takes longer than that default: a
+   * synchronous transcription flushes its headers with the finished transcript,
+   * so a deadline on the headers is a deadline on the whole decode. The value is
+   * the worst case router-api itself allows — `worstCaseTranscriptionDeadlineMs`
+   * — so whatever the gateway admits, the sidecar carrying it is at least as
+   * patient as the gateway waiting on it.
+   */
+  responseHeaderTimeoutMs: number;
 }
 
 /** The YAML document, as a value, so a test can assert on structure as well as bytes. */
 export interface SidecarConfigDocument {
   version: 1;
   attestedRoots: { enabled: true; trustedMeasurements: string[] };
-  defaults: { failMode: 'closed'; reattestInterval: string; verdictCacheTtl: string; maxBundleAge: string };
+  defaults: {
+    failMode: 'closed';
+    reattestInterval: string;
+    verdictCacheTtl: string;
+    maxBundleAge: string;
+    responseHeaderTimeout: string;
+  };
   admin: { listen: string };
   endpoints: Array<{
     name: string;
@@ -138,6 +165,7 @@ export function buildSidecarConfig(input: SidecarConfigInput): SidecarConfigDocu
       reattestInterval: goDuration(input.reattestIntervalMs),
       verdictCacheTtl: VERDICT_CACHE_TTL,
       maxBundleAge: MAX_BUNDLE_AGE,
+      responseHeaderTimeout: goDuration(input.responseHeaderTimeoutMs),
     },
     admin: { listen: input.adminListen },
     endpoints,

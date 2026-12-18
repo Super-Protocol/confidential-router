@@ -105,6 +105,26 @@ export function transcriptionDeadlineMs(input: {
 }
 
 /**
+ * The longest this route will ever wait: the deadline of the longest recording
+ * it admits.
+ *
+ * Every hop in front of the upstream has to be at least this patient, or the
+ * deadline derived per request never gets to fire and the caller is answered by
+ * whichever hop gave up first. The one that did is the **egress sidecar** — its
+ * transport allowed five minutes for an upstream's response headers, which a
+ * synchronous transcription flushes with the finished transcript — so
+ * `sidecar-config.ts` renders this figure into the gatekeeper config it writes
+ * (`defaults.responseHeaderTimeout`) and the two can no longer disagree either.
+ *
+ * Same arithmetic as {@link transcriptionDeadlineMs} with an unknown duration,
+ * and deliberately the same function: two expressions of "the worst case" would
+ * be two numbers to keep in step.
+ */
+export function worstCaseTranscriptionDeadlineMs(legTimeoutMs: number, limits: TranscriptionLimits): number {
+  return transcriptionDeadlineMs({ legTimeoutMs, audioSeconds: null, limits });
+}
+
+/**
  * What a caller is told when a transcription does run out of deadline.
  *
  * The generic message — "the model backend did not start answering within 125s" —

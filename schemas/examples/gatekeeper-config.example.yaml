@@ -43,6 +43,11 @@ defaults:
   verdictCacheTtl: 60s
   maxBundleAge: 24h
   initialTimeout: 15s
+  # How long a proxied request waits for the upstream's response headers. A
+  # completion flushes them with its first token; a synchronous transcription
+  # flushes them with the finished transcript, so this is also the ceiling on how
+  # much audio such a request may carry (SUP-1143).
+  responseHeaderTimeout: 5m
 
 endpoints:
   - name: llama-33-70b
