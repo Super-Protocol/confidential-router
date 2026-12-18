@@ -50,6 +50,25 @@ export class GatewayController {
    */
   @Post('audio/transcriptions')
   async transcriptions(@Req() request: ApiKeyRequest, @Res() response: Response): Promise<void> {
-    await this.gateway.handle(request, response, 'transcription');
+    try {
+      await this.gateway.handle(request, response, 'transcription');
+    } finally {
+      // The upload is dropped on the way out of every path, refusals included
+      // (SUP-1142). The gateway already releases it the moment the upstream's
+      // copy exists, so for a forwarded request this is a no-op; what it adds is
+      // the request that never got that far — `audio_too_long`, a form with no
+      // file, a model that serves no audio. Those used to carry up to 25 MiB of
+      // buffer through the response and out the other side, where the log line
+      // pino writes when a request completes reads the request object: a
+      // `Buffer` is an object with one key per byte, and walking it cost 190
+      // bytes of heap per byte of body. A single refused 9.5 MiB upload was
+      // enough to take this process past the heap limit of a 2 GiB container.
+      //
+      // `redact` no longer walks a buffer at all, which is the fix; this is the
+      // other half of the same statement — nothing downstream of a refusal has
+      // any use for the bytes, so nothing downstream should be handed them.
+      // Last code of ours to run before the exception filter writes the answer.
+      request.body = undefined;
+    }
   }
 }

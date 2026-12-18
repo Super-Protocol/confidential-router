@@ -32,6 +32,56 @@ describe('redact', () => {
     expect(redact({ token: 'keep', custom: 'hide' }, ['custom'])).toEqual({ token: 'keep', custom: '[REDACTED]' });
   });
 
+  it('summarises a buffer instead of walking it byte by byte', () => {
+    // The defect that killed a production container (SUP-1142). A `Buffer` is an
+    // object whose own enumerable keys are its byte indices, so the walk used to
+    // rebuild one entry per byte — 190 bytes of heap per byte of body, and a
+    // single refused 9.5 MiB upload took `router-api` past the heap limit a
+    // 2 GiB container gets, tens of seconds after the client had its 400.
+    expect(redact({ body: Buffer.from('audio bytes') })).toEqual({ body: '[BINARY 11 bytes]' });
+  });
+
+  it('summarises every other shape of raw bytes too', () => {
+    expect(
+      redact({ view: new Uint16Array(4), raw: new ArrayBuffer(16), dv: new DataView(new ArrayBuffer(2)) }),
+    ).toEqual({ view: '[BINARY 8 bytes]', raw: '[BINARY 16 bytes]', dv: '[BINARY 2 bytes]' });
+  });
+
+  it('costs a bounded amount of work for a buffer of any size', () => {
+    const started = Date.now();
+    const heapBefore = process.memoryUsage().heapUsed;
+
+    expect(redact({ body: Buffer.alloc(16 * 1024 * 1024) })).toEqual({ body: '[BINARY 16777216 bytes]' });
+
+    // Before the fix this allocated about 3 GiB and took tens of seconds; the
+    // numbers are loose on purpose, because what is being pinned is the
+    // *absence* of a per-byte cost rather than a particular speed.
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(process.memoryUsage().heapUsed - heapBefore).toBeLessThan(64 * 1024 * 1024);
+  });
+
+  it('cuts a record short rather than rebuilding an unbounded one, and says so', () => {
+    const wide = Object.fromEntries(Array.from({ length: 20_000 }, (_, index) => [`k${index}`, index]));
+
+    const result = redact(wide) as Record<string, unknown>;
+
+    // The ceiling is on the record, so the invariant holds for any shape someone
+    // finds next — a buffer was only the one that was reachable.
+    expect(Object.keys(result).length).toBeLessThan(11_000);
+    expect(result.__truncated__).toBe('[TRUNCATED: record too large]');
+    expect(result.k0).toBe(0);
+  });
+
+  it('spends the same ceiling on a long array, and marks where it stopped', () => {
+    const result = redact({ items: Array.from({ length: 20_000 }, (_, index) => index) }) as {
+      items: unknown[];
+    };
+
+    expect(result.items.length).toBeLessThan(11_000);
+    expect(result.items.at(-1)).toBe('[TRUNCATED: record too large]');
+    expect(result.items[0]).toBe(0);
+  });
+
   it('still sanitises content when the credential list is overridden', () => {
     expect(redact({ custom: 'hide', messages: [{ role: 'user', content: 'secret prompt' }] }, ['custom'])).toEqual({
       custom: '[REDACTED]',
