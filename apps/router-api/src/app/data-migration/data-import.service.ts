@@ -209,7 +209,12 @@ export class DataImportService {
         },
       }),
       repository(WorkspaceMember).find({ select: { workspaceId: true, userId: true, role: true } }),
-      repository(CreditTransaction).find({ select: { id: true, idempotencyKey: true } }),
+      // `workspaceId` / `kind` / `createdAt` beside the two collision keys: a
+      // carried usage entry collides on neither, and is matched against the
+      // per-request debits it collapses — a workspace and a month (SUP-796).
+      repository(CreditTransaction).find({
+        select: { id: true, idempotencyKey: true, workspaceId: true, kind: true, createdAt: true },
+      }),
       repository(InviteCode).find({
         select: {
           id: true,
@@ -274,7 +279,13 @@ export class DataImportService {
         firstRequestAt: isoOrNull(row.firstRequestAt),
       })),
       members,
-      ledger,
+      ledger: ledger.map((row) => ({
+        id: row.id,
+        idempotencyKey: row.idempotencyKey,
+        workspaceId: row.workspaceId,
+        kind: row.kind,
+        createdAt: row.createdAt.toISOString(),
+      })),
       inviteCodes: inviteCodes.map((row) => ({
         id: row.id,
         code: row.code,

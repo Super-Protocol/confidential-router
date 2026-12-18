@@ -569,8 +569,13 @@ export function carriedUsageKey(workspaceId: string, month: string): string {
  * Through `Date` rather than by slicing the string: an ISO-8601 timestamp may
  * carry an offset, and `2026-10-01T00:30:00+02:00` is September in UTC — which
  * is the month every other total on these screens would put it in.
+ *
+ * Exported because the import has to undo this bucketing: a carried entry whose
+ * bucket this deployment already holds as per-request debits is the same money
+ * arriving twice, and `import-plan.ts` recognises it by composing the same key
+ * (SUP-796).
  */
-function monthOf(instant: string): string {
+export function monthOf(instant: string): string {
   return new Date(instant).toISOString().slice(0, 7);
 }
 
