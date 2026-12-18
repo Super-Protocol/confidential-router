@@ -255,6 +255,47 @@ describe('resolve', () => {
     }
   });
 
+  /**
+   * `stream` was forwarded to the upstream untouched until the CTO's review of
+   * PR #202: the router's own flag was off, but a speaches-style upstream
+   * honours the form field, and the stream it answered came back to the caller
+   * as `502 backend_error` with an `error` row against a valid request.
+   */
+  it('refuses a streamed transcription, and anything it cannot read as false', () => {
+    const policy = policyOver({ config: [{ ...CONFIG_MODEL, capabilities: ['transcription'] }] });
+    const resolve = (stream?: unknown) => policy.resolve('transcription', { model: CONFIG_MODEL.id, stream }, apiKey());
+
+    // The spellings form encoders produce for a true, plus anything unrecognised:
+    // forwarding `yes` on the chance the upstream ignores it is the same bug one
+    // hop further away.
+    for (const stream of ['true', 'True', 'TRUE', '1', 'yes', 'on', 'maybe', true]) {
+      const error = refusal(() => resolve(stream));
+      expect(error.code).toBe('unsupported_parameter');
+      expect(error.param).toBe('stream');
+    }
+  });
+
+  it('serves a transcription that says stream is false, or says nothing about it', () => {
+    const policy = policyOver({ config: [{ ...CONFIG_MODEL, capabilities: ['transcription'] }] });
+    const resolve = (stream?: unknown) => policy.resolve('transcription', { model: CONFIG_MODEL.id, stream }, apiKey());
+
+    // An explicit false is a client asking for exactly what this route does;
+    // refusing it would break an SDK that always sends the field.
+    for (const stream of [undefined, null, '', 'false', 'False', '0', 'off']) {
+      expect(resolve(stream).id).toBe(CONFIG_MODEL.id);
+    }
+  });
+
+  it('leaves stream alone on the routes that honour or ignore it', () => {
+    const policy = policyOver({
+      config: [CONFIG_MODEL, { ...CONFIG_MODEL, id: 'mock/embed:tdx', capabilities: ['embeddings'] }],
+    });
+
+    expect(policy.resolve('chat', { model: CONFIG_MODEL.id, stream: true }, apiKey()).id).toBe(CONFIG_MODEL.id);
+    // Embeddings ignores it rather than refusing it, as it always has.
+    expect(policy.resolve('embeddings', { model: 'mock/embed:tdx', stream: true }, apiKey()).id).toBe('mock/embed:tdx');
+  });
+
   it('leaves response_format alone on the routes that forward it to the backend', () => {
     const policy = policyOver({ config: [CONFIG_MODEL] });
 

@@ -102,10 +102,14 @@ export class GatewayService {
     const rateLimitHeaders = await this.policy.admit(auth);
 
     const start = await this.recorder.prepare(model);
-    // Neither route that answers one JSON body streams: embeddings never did,
-    // and transcription is synchronous by decision of this issue's parent epic —
-    // `stream: true` is ignored there rather than refused, which is what
-    // `servedCapabilities` reports by omitting `streaming` for both.
+    // Neither route that answers one body streams, and they say so differently.
+    // Embeddings *ignores* `stream: true` — it has always answered one JSON body
+    // whatever was asked for. A transcription *refuses* it at admission
+    // (`gateway-policy.service.ts`), because the field would otherwise travel to
+    // an upstream that honours it and come back as a stream this path reads as
+    // one body. Both are absent from `servedCapabilities`' `streaming`, which
+    // reports what is honoured. The guard covers both regardless: there is no
+    // relay code path for a one-body route.
     const stream = kind !== 'embeddings' && kind !== 'transcription' && body.stream === true;
     const clientWantsUsage = usageRequested(body);
 

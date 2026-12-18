@@ -76,6 +76,7 @@ export class GatewayPolicyService {
     assertSupportedParameters(body);
     if (kind === 'transcription') {
       assertSupportedTranscriptionFormat(body);
+      assertSynchronousTranscription(body);
     }
     return model;
   }
@@ -187,6 +188,55 @@ function assertSupportedTranscriptionFormat(body: Record<string, unknown>): void
         `"${String(format)}" is not one of them.`,
     );
   }
+}
+
+/**
+ * Everything a transcription form may say about `stream` and still be served.
+ *
+ * Absent is the common case; an explicit false is a client asking for exactly
+ * what this route does, and refusing it would break an SDK that always sends the
+ * field. The spellings are the ones form encoders produce — Python's `requests`
+ * writes `True`/`False` from a bool, JavaScript writes `true`/`false`, and `1`
+ * and `0` turn up from shell clients. Compared lower-case.
+ */
+const SYNCHRONOUS_STREAM_VALUES = new Set(['', 'false', '0', 'no', 'off']);
+
+/**
+ * `stream` on `POST /v1/audio/transcriptions`, refused rather than forwarded
+ * (SUP-1128, CTO review of PR #202).
+ *
+ * The router's own streaming flag was already forced off for this route, which
+ * is not the same thing as the field being handled: the form part travelled to
+ * the upstream untouched, and the upstream this route exists for — a
+ * speaches-style server — honours it with `text/event-stream`. OpenAI documents
+ * the field on its own transcription endpoint too, so an SDK user sends it. The
+ * path was then: upstream streams, `completeTranscription` reads it as one body,
+ * `JSON.parse` fails, and a request that was valid by both contracts came back
+ * `502 backend_error` with an `error` row against it.
+ *
+ * Refused here, where `srt` and `vtt` are refused, so it costs no rate-limit
+ * slot, leaves no metering row and spends no round trip to be told no. Synchronous
+ * only is the parent epic's decision for v1, and a 400 naming the field is how a
+ * client learns that rather than inferring it from a 502.
+ *
+ * **Anything this router cannot read as false is refused**, not only the
+ * recognised true spellings. That is the only rule that keeps the promise: a
+ * value like `yes` forwarded on the chance that the upstream ignores it is the
+ * same bug one hop further away.
+ */
+function assertSynchronousTranscription(body: Record<string, unknown>): void {
+  const stream = body.stream;
+  if (stream === undefined || stream === null) {
+    return;
+  }
+  if (typeof stream === 'string' && SYNCHRONOUS_STREAM_VALUES.has(stream.trim().toLowerCase())) {
+    return;
+  }
+  throw openAiErrors.unsupportedParameter(
+    'stream',
+    'This router serves transcriptions synchronously; `stream` must be absent or false. ' +
+      'Remove it and read the whole transcript from the response body.',
+  );
 }
 
 /**

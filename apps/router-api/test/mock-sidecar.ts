@@ -86,6 +86,18 @@ function isJson(contentType: string | undefined): boolean {
   return (contentType ?? 'application/json').includes('json');
 }
 
+/**
+ * Whether a multipart upload carries a truthy `stream` field, read the way a
+ * form-reading server would.
+ *
+ * Deliberately crude — this is a mock, and what it imitates is an upstream that
+ * takes the field at face value.
+ */
+function streamRequested(raw: Buffer): boolean {
+  const match = /name="stream"\r\n\r\n([^\r]*)\r\n/.exec(raw.toString('latin1'));
+  return match !== null && !['', 'false', '0'].includes(match[1].trim().toLowerCase());
+}
+
 export class MockEgressSidecar {
   readonly requests: RecordedUpstreamRequest[] = [];
   /** Per-endpoint data-plane behaviour, by endpoint name. */
@@ -139,7 +151,7 @@ export class MockEgressSidecar {
           return;
         }
         if (request.url === '/v1/audio/transcriptions') {
-          this.transcribe(endpoint, response);
+          this.transcribe(endpoint, raw, response);
           return;
         }
         this.respond(endpoint, body, response);
@@ -221,14 +233,28 @@ export class MockEgressSidecar {
   /**
    * The transcription answer, after the same verdict gate every other route
    * passes through: a denied endpoint refuses this one too.
+   *
+   * **It honours `stream` in the form**, the way a speaches-style server does,
+   * and that is the point of imitating it: the router must never let the field
+   * get this far (SUP-1128, CTO review of PR #202). If the admission gate is ever
+   * removed, this answers SSE and the gateway reads it as one JSON body — which
+   * is exactly the `502` the gate exists to prevent, failing the suite loudly
+   * rather than letting a valid request come back broken on production.
    */
-  private transcribe(endpoint: string, response: ServerResponse): void {
+  private transcribe(endpoint: string, raw: Buffer, response: ServerResponse): void {
     if ((this.behaviour.get(endpoint) ?? 'serve') !== 'serve') {
       this.respond(endpoint, {}, response);
       return;
     }
+    const body = this.transcriptions.get(endpoint) ?? TRANSCRIPTION_BODY;
+    if (streamRequested(raw)) {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'x-gatekeeper-verdict': 'allow' });
+      response.write(`data: ${JSON.stringify({ type: 'transcript.text.delta', delta: body.text })}\n\n`);
+      response.end('data: [DONE]\n\n');
+      return;
+    }
     response.writeHead(200, { 'content-type': 'application/json', 'x-gatekeeper-verdict': 'allow' });
-    response.end(JSON.stringify(this.transcriptions.get(endpoint) ?? TRANSCRIPTION_BODY));
+    response.end(JSON.stringify(body));
   }
 
   private listModels(endpoint: string, response: ServerResponse): void {

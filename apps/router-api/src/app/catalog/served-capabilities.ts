@@ -39,10 +39,12 @@ export type ServedCapability = RouteCapability | 'tools' | 'streaming';
  *   not in this change (SUP-450 review).
  * - `embeddings` → the embeddings route.
  * - `transcription` → `POST /v1/audio/transcriptions`, and nothing else
- *   (SUP-1128). Pointedly *not* `streaming`: the route is synchronous, and a
- *   `transcription`-only model is also not `completions`, because there is no
- *   prompt to wrap — a chat request against one meets the same refusal it always
- *   did, naming `transcription` as what the model does serve.
+ *   (SUP-1128). Pointedly *not* `streaming`: the route is synchronous, and
+ *   `stream` is **refused** there rather than ignored, because the field would
+ *   otherwise reach an upstream that honours it. A `transcription`-only model is
+ *   also not `completions`, because there is no prompt to wrap — a chat request
+ *   against one meets the same refusal it always did, naming `transcription` as
+ *   what the model does serve.
  * - `tools` → `tools` / `tool_choice` are forwarded untouched and `tool_calls`
  *   deltas are relayed untouched, on any model with a chat route. It is a
  *   statement about this surface, not a promise that the model is good at
@@ -57,10 +59,11 @@ export type ServedCapability = RouteCapability | 'tools' | 'streaming';
  *   unverified assertion that produced the `["chat"]` understatement. A client
  *   that needs to know whether the model is any good at it has to try it.
  * - `streaming` → `stream: true` is honoured, which the gateway does on both
- *   generation routes and on neither embeddings one. Absent rather than false
- *   for embeddings: the route answers one JSON body whatever was asked for. Note
- *   it *ignores* `stream: true` there rather than refusing it — so this value
- *   says what gets honoured, which is the only reading that stays true.
+ *   generation routes and on neither of the two one-body ones. Absent rather
+ *   than false for those: embeddings answers one JSON body whatever was asked
+ *   for, and a transcription refuses `stream` outright (SUP-1128). So this value
+ *   says what gets honoured — the only reading that stays true across a route
+ *   that ignores the field and one that refuses it.
  *
  * Order is canonical rather than the order the config happened to use, so two
  * models that serve the same things report the same list.

@@ -265,7 +265,15 @@ and `timestamp_granularities[]` are forwarded unchanged, as are fields this rout
 `response_format` is honoured for `json` (default), `verbose_json` and `text`; **`srt` and `vtt` are
 refused** with `400 unsupported_parameter`, because the router asks every upstream for `verbose_json` —
 that is the only shape carrying the `duration` the per-second meter is built on — and subtitles cannot be
-rebuilt from it without inventing cue boundaries. `stream` is ignored: this route answers one body.
+rebuilt from it without inventing cue boundaries.
+
+**`stream` is refused, not ignored**: a truthy field — and any value this router cannot read as false —
+is `400 unsupported_parameter` on `stream`, before anything is forwarded and with no generation row. An
+absent field and an explicit false are served, because a false is a client asking for exactly what this
+route does. Refused rather than dropped because the upstreams this route exists for honour the field: a
+speaches-style server answers `text/event-stream` for it, and a stream read as one body comes back to the
+caller as a `502` about a request that was valid by both contracts. Synchronous only is the decision for
+v1 (SUP-1126), and a 400 naming the field is how a client learns it.
 
 Only two fields are rewritten on the way out: `model` becomes the name the upstream knows it by, and
 `response_format` becomes `verbose_json`. The file part is byte-identical to the one that arrived.
@@ -345,9 +353,9 @@ will accept, which is wider:
 | `chat` | `POST /v1/chat/completions` is accepted |
 | `completions` | `POST /v1/completions` is accepted — forwarded or translated, see above |
 | `embeddings` | `POST /v1/embeddings` is accepted |
-| `transcription` | `POST /v1/audio/transcriptions` is accepted. Never brings `streaming` or `completions` with it: the route is synchronous, and there is no prompt to wrap |
+| `transcription` | `POST /v1/audio/transcriptions` is accepted. Never brings `streaming` or `completions` with it: the route is synchronous — it *refuses* `stream` rather than ignoring it — and there is no prompt to wrap |
 | `tools` | `tools` / `tool_choice` are forwarded untouched and `tool_calls` deltas relayed untouched. A statement about this surface, not a promise that the model chooses tools well |
-| `streaming` | `stream: true` is honoured. Absent for an embeddings-only model, which answers one JSON body whatever was asked for — that route *ignores* `stream: true` rather than refusing it, so the value states what is honoured rather than what is accepted |
+| `streaming` | `stream: true` is honoured. Absent for the two routes that answer one body, which say so differently: embeddings *ignores* `stream: true`, a transcription *refuses* it. So the value states what is honoured rather than what is accepted |
 
 So `chat` alone is reported as `["chat", "completions", "tools", "streaming"]`, an embeddings-only
 model as `["embeddings"]` — no streaming, which that route never does — and a transcription-only model as

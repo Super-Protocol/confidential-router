@@ -356,6 +356,39 @@ describe('what the route refuses', () => {
     expect(await generations()).toEqual([]);
   });
 
+  /**
+   * The defect the CTO's review of PR #202 caught: the router's own streaming
+   * flag was off, but the form field travelled to the upstream, which honours it
+   * — and the SSE it answered came back to the caller as `502 backend_error`
+   * with an `error` row against a request that was valid by both contracts.
+   *
+   * The fake upstream here streams when the field says so (`mock-sidecar.ts`),
+   * so this case fails loudly if the gate is ever removed rather than quietly
+   * passing.
+   */
+  it('refuses a streamed transcription before the upstream can stream it', async () => {
+    const response = await transcribe({ stream: 'true' }).expect(400);
+
+    expect(response.body.error).toMatchObject({ code: 'unsupported_parameter', param: 'stream' });
+    expect(response.body.error.message).toContain('synchronously');
+    // Nothing was sent, so nothing can have streamed — and no row was opened.
+    expect(sidecar.requests).toEqual([]);
+    expect(await generations()).toEqual([]);
+    expect(await balance()).toBe(START_BALANCE);
+  });
+
+  it('serves a transcription that says stream is false, and forwards the field as it stands', async () => {
+    const response = await transcribe({ stream: 'false' }).expect(200);
+
+    expect(response.body.text).toBe(TRANSCRIPTION_BODY.text);
+    const forwarded = sidecar.requests.filter((entry) => entry.path === '/v1/audio/transcriptions');
+    // Not stripped: a false is honest about what this route does, and the gate
+    // above is the single place that decides. The upstream answered one body.
+    expect(forwarded[0].raw.toString('latin1')).toContain('name="stream"');
+    expect(forwarded[0].headers['content-type']).toMatch(/^multipart\/form-data/);
+    expect((await generations())[0].status).toBe('ok');
+  });
+
   it('refuses a transcription against a chat model, and a chat completion against this one', async () => {
     const audio = await transcribe({ model: CHAT_MODEL_ID }).expect(400);
     expect(audio.body.error.code).toBe('unsupported_parameter');
