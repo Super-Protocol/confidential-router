@@ -232,6 +232,9 @@ func (e *endpoint) newReverseProxy(p *pool) *httputil.ReverseProxy {
 					resp.Header.Set(VerdictHeader, state.verdict)
 				}
 			}
+			// Last, so the verdict header is on the answer either way: a 502 an
+			// intermediary wrote is still a response this endpoint admitted.
+			e.reshapeGatewayError(resp)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

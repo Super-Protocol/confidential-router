@@ -558,6 +558,56 @@ vocabulary would tell a client the router was unreachable when it had in fact
 replied — and turn a `401` nobody should retry into a 5xx every SDK does
 (SUP-326).
 
+### When something in front of the router answers instead
+
+A `502`, `503` or `504` does not always come from the router. A gateway, an
+ingress or a load balancer between you and it answers in its own vocabulary when
+it cannot reach what is behind it, and for the nginx family that is a page of
+`text/html` ending in a version string — nothing a client reading `error.code`
+can parse, and nothing a user can quote beyond "Bad Gateway".
+
+The gatekeeper gives those a body. Which body depends on what the status says
+happened, because the two answers differ in what you should do next:
+
+```json
+{"error":{"message":"A hop in front of the confidential router answered this request instead of the router itself, and gave no reason a client can read. The request did not reach the router, so nothing was generated or charged for. Sending it again is usually all that is needed.","type":"upstream_error","code":"gateway_unavailable"}}
+```
+
+`gateway_unavailable` is a `502` or `503`: the hop could not get the request to
+the router, so nothing was generated and nothing was charged. Send it again.
+
+```json
+{"error":{"message":"A hop in front of the confidential router gave up waiting for this request and answered instead of the router itself, with no reason a client can read. The router may still be working on it, so check your Logs before sending it again — a retry can be charged as a second request.","type":"upstream_error","code":"gateway_timeout"}}
+```
+
+`gateway_timeout` is a `504`: the hop *delivered* the request and stopped waiting
+for the answer. The router may be generating right now and will meter the
+generation when it finishes, so a blind retry can cost you a second one. Look at
+Logs first.
+
+**The status is not changed** — only the body, and only when there is nothing of
+anyone's own to lose:
+
+- Just those three statuses. A `4xx` is somebody refusing the request, and a
+  `500` is something that read it and failed, whose own message is the better one.
+- Only a body that is **not** already an envelope. A `503` carrying
+  `error.code` — the egress sidecar's fail-closed denial, the router's own
+  `backend_unavailable` — is forwarded byte for byte, as SUP-326 says. So is a
+  structured JSON media type such as `application/problem+json`.
+- Only for a client that reads JSON: `Accept` naming `application/json` or
+  `text/event-stream`, a JSON request body, or a path under `/v1/`. A browser
+  opening the console keeps the page the gateway wrote.
+
+`X-Gatekeeper-Upstream-Error` carries the status it was rendered for, so this
+envelope is never mistaken for one the router wrote. The request is **not** sent
+again: the gatekeeper cannot know whether the router received it, and a replay
+could run — and charge for — a second generation.
+
+One thing this cannot give you: a `502` or `503` leaves no row in the router's
+Logs, because the router never saw the request. The gatekeeper logs a `warn`
+line with the status, method and path, and that is the only record of it
+anywhere.
+
 ## Policies
 
 The gatekeeper generates a trust module from your configuration and loads a
