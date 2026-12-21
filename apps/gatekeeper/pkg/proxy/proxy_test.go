@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -750,5 +751,162 @@ func TestUpstreamRefusalsReachTheClientUnchanged(t *testing.T) {
 func TestSupervisorRejectsAConfigItCannotRun(t *testing.T) {
 	if _, err := proxy.New(t.Context(), proxy.Options{}); err == nil {
 		t.Error("a supervisor was built without a configuration")
+	}
+}
+
+// TestAGatewayErrorPageBecomesAnErrorEnvelope pins SUP-1178: a 5xx that a hop
+// in front of the router wrote — `text/html`, no `error.code`, nothing a client
+// parsing this API can read — reaches the client as the envelope every other
+// refusal on this surface carries.
+//
+// The request is the one it was found on: `POST /v1/audio/transcriptions` with
+// a `multipart/form-data` body and the `Accept: */*` curl sends, which is the
+// case no `Accept` header can decide and the `/v1/` prefix has to.
+func TestAGatewayErrorPageBecomesAnErrorEnvelope(t *testing.T) {
+	_, _, cfg := admitted(t)
+	listen := cfg.Endpoints[0].Listen
+
+	for want, code := range map[int]string{
+		http.StatusBadGateway:         "gateway_unavailable",
+		http.StatusServiceUnavailable: "gateway_unavailable",
+		// A 504 was delivered and may already be running, so it says so and
+		// does not advise the retry the other two do.
+		http.StatusGatewayTimeout: "gateway_timeout",
+	} {
+		t.Run(strconv.Itoa(want), func(t *testing.T) {
+			resp := post(t, listen, "/v1/gateway-error?status="+strconv.Itoa(want),
+				"multipart/form-data; boundary=----x", "----x--\r\n",
+				http.Header{"Accept": []string{"*/*"}})
+
+			// The status is the hop's own and stays: the fix is the body.
+			if resp.status != want {
+				t.Errorf("status = %d, want %d (body: %s)", resp.status, want, resp.body)
+			}
+			if got := resp.header.Get("Content-Type"); got != "application/json" {
+				t.Errorf("Content-Type = %q, want application/json", got)
+			}
+			var body struct {
+				Error struct {
+					Message string `json:"message"`
+					Type    string `json:"type"`
+					Code    string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(resp.body), &body); err != nil {
+				t.Fatalf("the client still cannot parse the body (%v): %s", err, resp.body)
+			}
+			if body.Error.Code != code {
+				t.Errorf("error.code = %q, want %q", body.Error.Code, code)
+			}
+			if body.Error.Type != "upstream_error" {
+				t.Errorf("error.type = %q, want upstream_error", body.Error.Type)
+			}
+			if body.Error.Message == "" {
+				t.Error("error.message is empty: a user has nothing to quote")
+			}
+			if strings.Contains(resp.body, "openresty") || strings.Contains(resp.body, "<html>") {
+				t.Errorf("body = %s, want none of the page it replaced", resp.body)
+			}
+			// Who rendered it, so this envelope is never read as the router's.
+			if got := resp.header.Get(proxy.UpstreamErrorHeader); got != strconv.Itoa(want) {
+				t.Errorf("%s = %q, want %q", proxy.UpstreamErrorHeader, got, strconv.Itoa(want))
+			}
+			// A response this endpoint admitted is still marked as admitted.
+			if got := resp.header.Get(proxy.VerdictHeader); got != "allow" {
+				t.Errorf("%s = %q, want %q", proxy.VerdictHeader, got, "allow")
+			}
+			// The discarded page's framing must not describe the replacement.
+			if got := resp.header.Get("Content-Length"); got != strconv.Itoa(len(resp.body)) {
+				t.Errorf("Content-Length = %q, want %d", got, len(resp.body))
+			}
+		})
+	}
+}
+
+// TestAnEnvelopeTheUpstreamWroteSurvivesAGatewayStatus is the other half of
+// SUP-1178, and the guard on SUP-326: the carve-out is for a body no API wrote,
+// so a 502 or 503 that *does* carry an envelope is forwarded byte for byte —
+// the egress sidecar's fail-closed 503 and the router's own
+// `backend_unavailable` among them, both of which say more than this one can.
+func TestAnEnvelopeTheUpstreamWroteSurvivesAGatewayStatus(t *testing.T) {
+	_, _, cfg := admitted(t)
+	listen := cfg.Endpoints[0].Listen
+
+	resp := get(t, listen, "/refuse?status=503", http.Header{"Accept": []string{"application/json"}})
+
+	if resp.status != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", resp.status)
+	}
+	if resp.body != routerRefusals[http.StatusServiceUnavailable] {
+		t.Errorf("body = %s, want the upstream's own %s", resp.body, routerRefusals[http.StatusServiceUnavailable])
+	}
+	if resp.header.Get(proxy.UpstreamErrorHeader) != "" {
+		t.Errorf("%s was set on a body the upstream wrote itself", proxy.UpstreamErrorHeader)
+	}
+}
+
+// TestABrowserKeepsTheGatewaysOwnPage: the negotiation is the Swarm gateway's
+// (SUP-766), and it cuts both ways. A console request renders HTML, so the page
+// nginx already wrote is the better answer — an envelope would reach the user as
+// raw text in a blank tab.
+func TestABrowserKeepsTheGatewaysOwnPage(t *testing.T) {
+	_, _, cfg := admitted(t)
+	listen := cfg.Endpoints[0].Listen
+
+	resp := get(t, listen, "/gateway-error?status=502",
+		http.Header{"Accept": []string{"text/html,application/xhtml+xml"}})
+
+	if resp.status != http.StatusBadGateway {
+		t.Errorf("status = %d, want 502", resp.status)
+	}
+	if !strings.Contains(resp.body, "openresty") {
+		t.Errorf("body = %s, want the gateway's own page", resp.body)
+	}
+	if resp.header.Get(proxy.UpstreamErrorHeader) != "" {
+		t.Errorf("%s was set on a page left as it arrived", proxy.UpstreamErrorHeader)
+	}
+}
+
+// TestAnApplicationFiveHundredIsLeftAlone: `500` is not one of the three. A
+// gateway produces 502/503/504 when it could not reach what is behind it; a
+// `500` came from something that read the request and failed on it, and its own
+// body — whatever shape it is in — is the better message.
+func TestAnApplicationFiveHundredIsLeftAlone(t *testing.T) {
+	_, _, cfg := admitted(t)
+	listen := cfg.Endpoints[0].Listen
+
+	resp := get(t, listen, "/v1/gateway-error?status=500", nil)
+
+	if resp.status != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", resp.status)
+	}
+	if !strings.Contains(resp.body, "openresty") {
+		t.Errorf("body = %s, want the body as it arrived", resp.body)
+	}
+}
+
+// TestTheReplacementIsNotFramedAsThePageItReplaced: a hop with `gzip_proxied`
+// on compresses its own error page, and the envelope that replaces it is not
+// compressed. A `Content-Encoding: gzip` left behind would make every client
+// fail to decode a body that is there — the parse failure SUP-1178 is about,
+// arrived at from the other side.
+func TestTheReplacementIsNotFramedAsThePageItReplaced(t *testing.T) {
+	_, _, cfg := admitted(t)
+	listen := cfg.Endpoints[0].Listen
+
+	resp := post(t, listen, "/v1/gateway-error?status=502&gzip=1",
+		"application/json", `{}`, nil)
+
+	if resp.status != http.StatusBadGateway {
+		t.Errorf("status = %d, want 502", resp.status)
+	}
+	if got := resp.header.Get("Content-Encoding"); got != "" {
+		t.Errorf("Content-Encoding = %q, want it gone with the body it described", got)
+	}
+	if !strings.Contains(resp.body, `"gateway_unavailable"`) {
+		t.Errorf("body = %q, want the envelope, readable", resp.body)
+	}
+	if got := resp.header.Get("Content-Length"); got != strconv.Itoa(len(resp.body)) {
+		t.Errorf("Content-Length = %q, want %d", got, len(resp.body))
 	}
 }

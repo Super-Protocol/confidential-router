@@ -2,6 +2,7 @@ package proxy_test
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -311,6 +312,8 @@ func newUpstream(t *testing.T, cert tls.Certificate, bundle []byte) *fakeUpstrea
 	mux.HandleFunc("/echo", u.serveEcho)
 	mux.HandleFunc("/ws", u.serveUpgrade)
 	mux.HandleFunc("/refuse", u.serveRefusal)
+	mux.HandleFunc("/gateway-error", u.serveGatewayPage)
+	mux.HandleFunc("/v1/gateway-error", u.serveGatewayPage)
 	mux.HandleFunc("/", u.serveHello)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -458,7 +461,42 @@ var routerRefusals = map[int]string{
 		`"type":"permission_error","code":"model_not_in_key_scope","param":"model"}}`,
 	http.StatusTooManyRequests: `{"error":{"message":"Too many requests.",` +
 		`"type":"rate_limit_error","code":"rate_limit_exceeded"}}`,
+	// A 5xx that still carries an envelope — the shape the router answers an
+	// unreachable backend with, and the shape the egress sidecar's own
+	// fail-closed denial arrives in. It is what SUP-1178 must leave alone.
+	http.StatusServiceUnavailable: `{"error":{"message":"The external model endpoint answered 503.",` +
+		`"type":"api_error","code":"backend_unavailable"}}`,
 }
+
+// serveGatewayPage answers the way a hop in *front* of the router does when it
+// could not get an answer out of what is behind it: nginx's built-in page, as
+// `text/html`, with no error envelope anywhere in it (SUP-1178). The real one
+// reached a client on 2026-12-21 and is reproduced byte for byte, version
+// string included, because the shape of what arrives is the whole subject.
+func (u *fakeUpstream) serveGatewayPage(w http.ResponseWriter, r *http.Request) {
+	code, err := strconv.Atoi(r.URL.Query().Get("status"))
+	if err != nil {
+		code = http.StatusBadGateway
+	}
+	w.Header().Set("Content-Type", "text/html")
+	if r.URL.Query().Get("gzip") == "1" {
+		// A hop configured with `gzip_proxied any` compresses its own error
+		// page. The replacement is not compressed, so the framing the page
+		// arrived under must not survive onto it.
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(code)
+		gz := gzip.NewWriter(w)
+		_, _ = io.WriteString(gz, nginxErrorPage)
+		_ = gz.Close()
+		return
+	}
+	w.WriteHeader(code)
+	_, _ = io.WriteString(w, nginxErrorPage)
+}
+
+// nginxErrorPage is the 502 SUP-1178 was found on, exactly as curl saw it.
+const nginxErrorPage = "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n" +
+	"<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>openresty/1.29.2.2</center>\r\n</body>\r\n</html>\r\n"
 
 func (u *fakeUpstream) serveEcho(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -730,6 +768,29 @@ func get(t *testing.T, listen, path string, header http.Header) reply {
 	resp, err := localClient().Do(req)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
+	}
+	return collect(t, resp)
+}
+
+// post is get's counterpart for the routes a client reaches with a body — the
+// transcription upload among them, which is why its default `Content-Type` is
+// the `multipart/form-data` that route carries rather than JSON.
+func post(t *testing.T, listen, path, contentType, body string, header http.Header) reply {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+listen+path,
+		strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", contentType)
+	for name, values := range header {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
+	}
+	resp, err := localClient().Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
 	}
 	return collect(t, resp)
 }
